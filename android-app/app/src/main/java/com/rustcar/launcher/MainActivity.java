@@ -216,9 +216,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.BLUETOOTH_CONNECT);
         }
-        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.READ_CALL_LOG);
-        }
         if (!needed.isEmpty()) {
             try {
                 requestPermissions(needed.toArray(new String[0]), REQ_PERMISSIONS);
@@ -232,7 +229,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         if (requestCode == REQ_PERMISSIONS && systemBridge != null) {
             systemBridge.startLocationUpdates();
             systemBridge.refreshBluetoothAsync();
-            systemBridge.refreshLastCallAsync();
         }
     }
 
@@ -323,9 +319,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 break;
             case NativeBridge.ACTION_REQUEST_PERMISSIONS:
                 requestOptionalPermissionsIfNeeded();
-                break;
-            case NativeBridge.ACTION_APPLY_EQ:
-                systemBridge.applyEqParams(arg);
                 break;
             case NativeBridge.ACTION_REBUILD_BG:
                 if (launcherView != null) {

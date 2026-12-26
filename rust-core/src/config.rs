@@ -1,29 +1,20 @@
 //! Ultra-lightweight persistent configuration for the Rust Car Launcher.
-//! Enforces strict grid slot limits (7 slots on Page 1 Home Dock, 7 slots on Page 3 Custom Grid)
-//! and defaults to Pure Black (#000000) background on first launch.
+//! Defaults to a Pure Black (#000000) background and a right-hand-drive layout.
 
 use std::fs;
 use std::path::Path;
 
-/// Exact grid capacity matching the 7-slot horizontal dock in the reference design.
-pub const MAX_HOME_SLOTS: usize = 7;
+/// Number of large buttons in the Page 1 dock.
+pub const MAX_HOME_SLOTS: usize = 5;
 
-/// Fixed 7-slot user custom app grid on Page 3.
-pub const MAX_PAGE3_SLOTS: usize = 7;
+/// Bumped when saved dock slots no longer fit the design: older configs get the new default dock.
+pub const DOCK_VERSION: i32 = 2;
 
-/// Pioneer-grade 13-band graphic EQ (50Hz .. 16kHz).
-pub const EQ_BAND_COUNT: usize = 13;
-
-/// 6 built-in presets (Flat, Bass, Rock, Pop, Jazz, Vocal) + 2 user-saveable Custom presets.
-pub const EQ_PRESET_COUNT: usize = 8;
-
-/// Internal package identifiers for the 7 default Pioneer automotive dock slots.
-pub const INTERNAL_CARPLAY_PKG: &str = "internal://carplay";
-pub const INTERNAL_ANDROID_AUTO_PKG: &str = "internal://android_auto";
-pub const INTERNAL_DAB_PKG: &str = "internal://dab";
+/// Internal identifiers for dock buttons that are not tied to one installed app.
 pub const INTERNAL_RADIO_PKG: &str = "internal://radio";
-pub const INTERNAL_BT_AUDIO_PKG: &str = "internal://bt_audio";
-pub const INTERNAL_PHONE_PKG: &str = "internal://phone";
+pub const INTERNAL_USB_MUSIC_PKG: &str = "internal://usb_music";
+pub const INTERNAL_MAP_PKG: &str = "internal://map";
+pub const INTERNAL_SOUND_PKG: &str = "internal://sound";
 pub const INTERNAL_SETTINGS_PKG: &str = "internal://settings";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,83 +81,60 @@ impl AppSlot {
 #[derive(Debug, Clone)]
 pub struct LauncherConfig {
     pub initialized: bool,
+    pub dock_version: i32,
+    /// Steering wheel on the right: controls go to the right side of the screen.
+    pub driver_right: bool,
     pub bg_mode: BgMode,
     pub bg_solid_color: u32,
     pub bg_image_path: String,
     pub home_slots: [Option<AppSlot>; MAX_HOME_SLOTS],
-    pub page3_slots: [Option<AppSlot>; MAX_PAGE3_SLOTS],
+    pub aa_package: String,
+    pub aa_label: String,
     pub dsp_package: String,
     pub dsp_label: String,
-    pub auto_launch_dsp: bool,
     pub map_package: String,
     pub map_label: String,
     pub auto_launch_map: bool,
     pub phone_package: String,
     pub voice_package: String,
-    pub brand_title: String,
     pub use_24h: bool,
     pub use_celsius: bool,
-    pub eq_preset: i32,
-    pub eq_bands: [i32; EQ_BAND_COUNT], // -100 to +100 (-12dB..+12dB)
-    pub bass_boost: i32,                // 0 to 100
-    pub virtualizer: i32,               // 0 to 100
-    pub custom_eq_1: [i32; EQ_BAND_COUNT],
-    pub custom_bass_1: i32,
-    pub custom_virt_1: i32,
-    pub custom_eq_2: [i32; EQ_BAND_COUNT],
-    pub custom_bass_2: i32,
-    pub custom_virt_2: i32,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             initialized: false,
+            dock_version: DOCK_VERSION,
+            driver_right: true,
             // Explicitly pure black (#000000) on first launch!
             bg_mode: BgMode::PureBlack,
             bg_solid_color: 0xFF000000,
             bg_image_path: String::new(),
-            home_slots: [None, None, None, None, None, None, None],
-            page3_slots: [None, None, None, None, None, None, None],
+            home_slots: [None, None, None, None, None],
+            aa_package: String::new(),
+            aa_label: String::new(),
             dsp_package: String::new(),
             dsp_label: String::new(),
-            // Auto-open Android head unit DSP / EQ app when landing on Page 2
-            auto_launch_dsp: true,
             map_package: String::new(),
             map_label: String::new(),
             auto_launch_map: false,
             phone_package: String::new(),
             voice_package: String::new(),
-            brand_title: "Driver-os".to_string(),
             use_24h: true,
             use_celsius: true,
-            eq_preset: 0,
-            eq_bands: [0; EQ_BAND_COUNT],
-            bass_boost: 30,
-            virtualizer: 20,
-            custom_eq_1: [0; EQ_BAND_COUNT],
-            custom_bass_1: 30,
-            custom_virt_1: 20,
-            custom_eq_2: [0; EQ_BAND_COUNT],
-            custom_bass_2: 30,
-            custom_virt_2: 20,
         }
     }
 }
 
 impl LauncherConfig {
-    /// Returns number of occupied slots in the Page 1 Home Dock (0..=7).
+    /// Returns number of occupied slots in the Page 1 Home Dock.
     pub fn home_slot_count(&self) -> usize {
         self.home_slots.iter().filter(|s| s.is_some()).count()
     }
 
-    /// Returns number of occupied slots in the Page 3 User Grid (0..=7).
-    pub fn page3_slot_count(&self) -> usize {
-        self.page3_slots.iter().filter(|s| s.is_some()).count()
-    }
-
     /// Strictly adds an app to the first empty slot in Page 1 Home Grid.
-    /// Returns Ok(slot_index) if placed, or Err("Grid full (7/7)") if full.
+    /// Returns Ok(slot_index) if placed, or Err(message) if full.
     pub fn add_to_first_empty_home_slot(&mut self, slot: AppSlot) -> Result<usize, &'static str> {
         for i in 0..MAX_HOME_SLOTS {
             if self.home_slots[i].is_none() {
@@ -174,35 +142,15 @@ impl LauncherConfig {
                 return Ok(i);
             }
         }
-        Err("Home grid is full (7/7). Remove an app first.")
+        Err("แถบปุ่มเต็มแล้ว ลบออกก่อนหนึ่งปุ่ม")
     }
 
-    /// Strictly sets a specific slot (0..7) in Page 1 Home Grid.
+    /// Strictly sets a specific slot in Page 1 Home Grid.
     pub fn set_home_slot(&mut self, index: usize, slot: Option<AppSlot>) -> Result<(), &'static str> {
         if index >= MAX_HOME_SLOTS {
-            return Err("Slot index out of bounds (max 7 slots)");
+            return Err("Slot index out of bounds");
         }
         self.home_slots[index] = slot;
-        Ok(())
-    }
-
-    /// Strictly adds an app to the first empty slot in Page 3 Grid.
-    pub fn add_to_first_empty_page3_slot(&mut self, slot: AppSlot) -> Result<usize, &'static str> {
-        for i in 0..MAX_PAGE3_SLOTS {
-            if self.page3_slots[i].is_none() {
-                self.page3_slots[i] = Some(slot);
-                return Ok(i);
-            }
-        }
-        Err("Page 3 grid is full (7/7). Remove an app first.")
-    }
-
-    /// Strictly sets a specific slot (0..7) in Page 3 Grid.
-    pub fn set_page3_slot(&mut self, index: usize, slot: Option<AppSlot>) -> Result<(), &'static str> {
-        if index >= MAX_PAGE3_SLOTS {
-            return Err("Slot index out of bounds (max 7 slots)");
-        }
-        self.page3_slots[index] = slot;
         Ok(())
     }
 
@@ -210,31 +158,22 @@ impl LauncherConfig {
     pub fn serialize(&self) -> String {
         let mut out = String::with_capacity(1024);
         out.push_str(&format!("initialized={}\n", if self.initialized { 1 } else { 0 }));
+        out.push_str(&format!("dock_version={}\n", self.dock_version));
+        out.push_str(&format!("driver_side={}\n", if self.driver_right { "right" } else { "left" }));
+        out.push_str(&format!("aa_package={}\n", escape(&self.aa_package)));
+        out.push_str(&format!("aa_label={}\n", escape(&self.aa_label)));
         out.push_str(&format!("bg_mode={}\n", self.bg_mode as i32));
         out.push_str(&format!("bg_solid_color={:08X}\n", self.bg_solid_color));
         out.push_str(&format!("bg_image_path={}\n", escape(&self.bg_image_path)));
         out.push_str(&format!("dsp_package={}\n", escape(&self.dsp_package)));
         out.push_str(&format!("dsp_label={}\n", escape(&self.dsp_label)));
-        out.push_str(&format!("auto_launch_dsp={}\n", if self.auto_launch_dsp { 1 } else { 0 }));
         out.push_str(&format!("map_package={}\n", escape(&self.map_package)));
         out.push_str(&format!("map_label={}\n", escape(&self.map_label)));
         out.push_str(&format!("auto_launch_map={}\n", if self.auto_launch_map { 1 } else { 0 }));
         out.push_str(&format!("phone_package={}\n", escape(&self.phone_package)));
         out.push_str(&format!("voice_package={}\n", escape(&self.voice_package)));
-        out.push_str(&format!("brand_title={}\n", escape(&self.brand_title)));
         out.push_str(&format!("use_24h={}\n", if self.use_24h { 1 } else { 0 }));
         out.push_str(&format!("use_celsius={}\n", if self.use_celsius { 1 } else { 0 }));
-        out.push_str(&format!("eq_preset={}\n", self.eq_preset));
-        out.push_str(&format!("eq_bands={}\n", format_eq_bands(&self.eq_bands)));
-        out.push_str(&format!("bass_boost={}\n", self.bass_boost));
-        out.push_str(&format!("virtualizer={}\n", self.virtualizer));
-        out.push_str(&format!("custom_eq_1={}\n", format_eq_bands(&self.custom_eq_1)));
-        out.push_str(&format!("custom_bass_1={}\n", self.custom_bass_1));
-        out.push_str(&format!("custom_virt_1={}\n", self.custom_virt_1));
-        out.push_str(&format!("custom_eq_2={}\n", format_eq_bands(&self.custom_eq_2)));
-        out.push_str(&format!("custom_bass_2={}\n", self.custom_bass_2));
-        out.push_str(&format!("custom_virt_2={}\n", self.custom_virt_2));
-
         for (i, slot) in self.home_slots.iter().enumerate() {
             if let Some(s) = slot {
                 out.push_str(&format!(
@@ -247,29 +186,24 @@ impl LauncherConfig {
                 out.push_str(&format!("home_{}=\n", i));
             }
         }
-        for (i, slot) in self.page3_slots.iter().enumerate() {
-            if let Some(s) = slot {
-                out.push_str(&format!(
-                    "page3_{}={}||{}\n",
-                    i,
-                    escape(&s.package_name),
-                    escape(&s.label)
-                ));
-            } else {
-                out.push_str(&format!("page3_{}=\n", i));
-            }
-        }
         out
     }
 
     pub fn deserialize(input: &str) -> Self {
-        let mut cfg = LauncherConfig::default();
+        let mut cfg = LauncherConfig {
+            dock_version: 1, // configs saved before the 5-button dock have no version line
+            ..LauncherConfig::default()
+        };
         for line in input.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
             match k {
                 "initialized" => cfg.initialized = v == "1",
+                "dock_version" => cfg.dock_version = v.parse().unwrap_or(1),
+                "driver_side" => cfg.driver_right = v != "left",
+                "aa_package" => cfg.aa_package = unescape(v),
+                "aa_label" => cfg.aa_label = unescape(v),
                 "bg_mode" => {
                     if let Ok(n) = v.parse::<i32>() {
                         cfg.bg_mode = BgMode::from_i32(n);
@@ -283,85 +217,18 @@ impl LauncherConfig {
                 "bg_image_path" => cfg.bg_image_path = unescape(v),
                 "dsp_package" => cfg.dsp_package = unescape(v),
                 "dsp_label" => cfg.dsp_label = unescape(v),
-                "auto_launch_dsp" => cfg.auto_launch_dsp = v == "1",
                 "map_package" => cfg.map_package = unescape(v),
                 "map_label" => cfg.map_label = unescape(v),
                 "auto_launch_map" => cfg.auto_launch_map = v == "1",
                 "phone_package" => cfg.phone_package = unescape(v),
                 "voice_package" => cfg.voice_package = unescape(v),
-                "brand_title" => {
-                    let s = unescape(v);
-                    if !s.is_empty() {
-                        cfg.brand_title = if s == "DRIVE OS" || s == "Pioneer" {
-                            "Driver-os".to_string()
-                        } else {
-                            s
-                        };
-                    }
-                }
                 "use_24h" => cfg.use_24h = v == "1",
                 "use_celsius" => cfg.use_celsius = v == "1",
-                "eq_preset" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.eq_preset = n.clamp(0, 8);
-                    }
-                }
-                "eq_bands" => {
-                    if let Some(parsed) = parse_eq_bands(v) {
-                        cfg.eq_bands = parsed;
-                    }
-                }
-                "bass_boost" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.bass_boost = n.clamp(0, 100);
-                    }
-                }
-                "virtualizer" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.virtualizer = n.clamp(0, 100);
-                    }
-                }
-                "custom_eq_1" => {
-                    if let Some(parsed) = parse_eq_bands(v) {
-                        cfg.custom_eq_1 = parsed;
-                    }
-                }
-                "custom_bass_1" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.custom_bass_1 = n.clamp(0, 100);
-                    }
-                }
-                "custom_virt_1" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.custom_virt_1 = n.clamp(0, 100);
-                    }
-                }
-                "custom_eq_2" => {
-                    if let Some(parsed) = parse_eq_bands(v) {
-                        cfg.custom_eq_2 = parsed;
-                    }
-                }
-                "custom_bass_2" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.custom_bass_2 = n.clamp(0, 100);
-                    }
-                }
-                "custom_virt_2" => {
-                    if let Ok(n) = v.parse::<i32>() {
-                        cfg.custom_virt_2 = n.clamp(0, 100);
-                    }
-                }
                 _ => {
                     if let Some(idx_str) = k.strip_prefix("home_") {
                         if let Ok(idx) = idx_str.parse::<usize>() {
                             if idx < MAX_HOME_SLOTS {
                                 cfg.home_slots[idx] = parse_slot(v);
-                            }
-                        }
-                    } else if let Some(idx_str) = k.strip_prefix("page3_") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            if idx < MAX_PAGE3_SLOTS {
-                                cfg.page3_slots[idx] = parse_slot(v);
                             }
                         }
                     }
@@ -392,49 +259,6 @@ impl LauncherConfig {
         fs::rename(&tmp_path, &final_path)?;
         Ok(())
     }
-}
-
-fn format_eq_bands(bands: &[i32; EQ_BAND_COUNT]) -> String {
-    let mut s = String::with_capacity(64);
-    for (i, &val) in bands.iter().enumerate() {
-        if i > 0 {
-            s.push(',');
-        }
-        s.push_str(&val.to_string());
-    }
-    s
-}
-
-fn parse_eq_bands(v: &str) -> Option<[i32; EQ_BAND_COUNT]> {
-    let parts: Vec<&str> = v.split(',').collect();
-    if parts.len() == EQ_BAND_COUNT {
-        let mut out = [0; EQ_BAND_COUNT];
-        for i in 0..EQ_BAND_COUNT {
-            if let Ok(n) = parts[i].trim().parse::<i32>() {
-                out[i] = n.clamp(-100, 100);
-            }
-        }
-        return Some(out);
-    }
-    // Smoothly migrate legacy 5-band configs (60, 230, 910, 3.6k, 14k) onto 13 bands
-    if parts.len() == 5 {
-        let mut old = [0_f32; 5];
-        for i in 0..5 {
-            if let Ok(n) = parts[i].trim().parse::<i32>() {
-                old[i] = n.clamp(-100, 100) as f32;
-            }
-        }
-        let mut out = [0; EQ_BAND_COUNT];
-        for i in 0..EQ_BAND_COUNT {
-            let pos = (i as f32) * 4.0 / ((EQ_BAND_COUNT - 1) as f32);
-            let lo = (pos.floor() as usize).min(4);
-            let hi = (lo + 1).min(4);
-            let frac = pos - lo as f32;
-            out[i] = (old[lo] + (old[hi] - old[lo]) * frac).round().clamp(-100.0, 100.0) as i32;
-        }
-        return Some(out);
-    }
-    None
 }
 
 fn parse_slot(v: &str) -> Option<AppSlot> {

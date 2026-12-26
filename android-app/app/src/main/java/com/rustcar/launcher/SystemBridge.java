@@ -3,11 +3,8 @@ package com.rustcar.launcher;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothGatt;
-import android.bluetooth.BluetoothGattCallback;
-import android.bluetooth.BluetoothGattCharacteristic;
-import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
@@ -15,10 +12,10 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -32,9 +29,6 @@ import android.location.LocationManager;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.audiofx.AudioEffect;
-import android.media.audiofx.BassBoost;
-import android.media.audiofx.Equalizer;
-import android.media.audiofx.Virtualizer;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
@@ -53,7 +47,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.provider.CallLog;
 import android.provider.Settings;
 import android.util.LruCache;
 import android.view.KeyEvent;
@@ -78,7 +71,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -126,16 +118,6 @@ public final class SystemBridge {
         }
     };
     private final Set<String> iconLoading = Collections.synchronizedSet(new HashSet<String>());
-
-    // AudioEffect real-time 13-band EQ (Android 9+ DynamicsProcessing, Android 7.1-8.1 Equalizer fallback)
-    private static final float[] EQ13_CENTERS_HZ = {
-            50f, 80f, 125f, 200f, 315f, 630f, 1000f,
-            1600f, 2500f, 4000f, 6300f, 10000f, 16000f
-    };
-    private Object eq13Engine; // Api28EqHelper on API 28+, kept as Object for API 25-27 ART safety
-    private Equalizer equalizer;
-    private BassBoost bassBoost;
-    private Virtualizer virtualizer;
 
     // Universal MediaSession observer (tracks ALL active app sessions simultaneously!)
     private MediaSessionManager mediaSessionManager;
@@ -223,6 +205,8 @@ public final class SystemBridge {
     // retries failures with backoff (and as soon as a network appears),
     // and STOPS immediately on ACC OFF / Screen OFF / Shutdown / Display Blackout.
     private final WeatherSyncPolicy weatherPolicy = new WeatherSyncPolicy(); // main thread only
+    private static final String PREFS_WEATHER = "last_weather";
+    private volatile long weatherUpdatedMs = 0L;
     private LocationManager locationManager;
     private double lastLat = 13.7563; // Default Bangkok fallback if GPS unavailable
     private double lastLon = 100.5018;
@@ -296,8 +280,6 @@ public final class SystemBridge {
     private static final String EXTRA_HFP_CLIENT_BATTERY = "android.bluetooth.headsetclient.extra.BATTERY_LEVEL";
     private static final String EXTRA_HFP_CLIENT_SIGNAL = "android.bluetooth.headsetclient.extra.NETWORK_SIGNAL_STRENGTH";
     private static final String EXTRA_HFP_CLIENT_NET_STATUS = "android.bluetooth.headsetclient.extra.NETWORK_STATUS";
-    private static final UUID UUID_BATTERY_SERVICE = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb");
-    private static final UUID UUID_BATTERY_LEVEL_CHAR = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb");
 
     private final ConcurrentHashMap<String, Integer> btBatteryByAddr = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> btHfpSignalByAddr = new ConcurrentHashMap<>();
@@ -305,10 +287,6 @@ public final class SystemBridge {
     private volatile boolean btTelemetryReceiverRegistered = false;
     private volatile BluetoothProfile btHeadsetProxy;
     private volatile BluetoothProfile btA2dpProxy;
-    private volatile BluetoothGatt activeBtGatt;
-    private volatile String lastGattProbeAddr = "";
-    private volatile long lastGattProbeMs = 0L;
-    private final Runnable closeBtGattTimeoutRunnable = this::closeActiveBtGatt;
 
     private final BluetoothProfile.ServiceListener btProfileListener = new BluetoothProfile.ServiceListener() {
         @Override
@@ -330,6 +308,14 @@ public final class SystemBridge {
             }
         }
     };
+
+    private final Runnable btRecheckRunnable = this::refreshBluetoothAsync;
+
+    /** The connected flag can lag behind the connect/disconnect broadcast, so read it once more. */
+    private void recheckBluetoothSoon() {
+        mainHandler.removeCallbacks(btRecheckRunnable);
+        mainHandler.postDelayed(btRecheckRunnable, 1500L);
+    }
 
     private final BroadcastReceiver btTelemetryReceiver = new BroadcastReceiver() {
         @Override
@@ -386,13 +372,9 @@ public final class SystemBridge {
                     btBatteryByAddr.remove(addr);
                     btHfpSignalByAddr.remove(addr);
                     btRssiSignalByAddr.remove(addr);
-                    if (addr.equals(lastGattProbeAddr)) {
-                        lastGattProbeAddr = "";
-                        lastGattProbeMs = 0L;
-                    }
                 }
-                closeActiveBtGatt();
                 refreshBluetoothAsync();
+                recheckBluetoothSoon();
             } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(act)
                     || ACTION_HFP_CLIENT_CONN_CHANGED.equals(act)) {
                 if (intent.hasExtra(BluetoothDevice.EXTRA_RSSI) && !addr.isEmpty()) {
@@ -402,6 +384,7 @@ public final class SystemBridge {
                     }
                 }
                 refreshBluetoothAsync();
+                recheckBluetoothSoon();
             }
         }
     };
@@ -487,7 +470,6 @@ public final class SystemBridge {
         isResumed = true;
         displayBlackout = false;
         loadInstalledAppsAsync();
-        initAudioEffects();
         registerPowerAndAccReceiver();
         registerMediaBroadcastReceiver();
         registerBluetoothTelemetryReceiver();
@@ -497,8 +479,8 @@ public final class SystemBridge {
         refreshMediaController();
         refreshBluetoothAsync();
         refreshWifiAsync();
-        refreshLastCallAsync();
         startLocationUpdates();
+        restoreLastWeather();
         startWeatherSync(true);
         syncVolumeToRust(false);
     }
@@ -510,7 +492,6 @@ public final class SystemBridge {
         refreshMediaController();
         refreshBluetoothAsync();
         refreshWifiAsync();
-        refreshLastCallAsync();
         if (isDeviceScreenInteractive()) {
             weatherSyncAllowed = true;
             startLocationUpdates();
@@ -522,7 +503,6 @@ public final class SystemBridge {
     public void pause() {
         isResumed = false;
         mainHandler.removeCallbacks(mediaProgressTicker);
-        closeActiveBtGatt();
         if (!isDeviceScreenInteractive()) {
             onPowerOrScreenOff();
         }
@@ -532,7 +512,6 @@ public final class SystemBridge {
         displayBlackout = blackout;
         if (blackout) {
             mainHandler.removeCallbacks(mediaProgressTicker);
-            closeActiveBtGatt();
             stopWeatherSync();
             pauseLocationUpdates();
         } else if (isDeviceScreenInteractive()) {
@@ -549,7 +528,6 @@ public final class SystemBridge {
     public void destroy() {
         isResumed = false;
         mainHandler.removeCallbacks(mediaProgressTicker);
-        closeActiveBtGatt();
         stopWeatherSync();
         pauseLocationUpdates();
         unregisterPowerAndAccReceiver();
@@ -559,7 +537,6 @@ public final class SystemBridge {
         closeBluetoothProfiles();
         unregisterSessionsListener();
         detachAllMediaControllers();
-        releaseAudioEffects();
         bgExec.shutdownNow();
         iconExec.shutdownNow();
     }
@@ -602,7 +579,7 @@ public final class SystemBridge {
                         String pkg = ri.activityInfo.packageName;
                         if (pkg == null || pkg.equals(selfPkg) || found.containsKey(pkg)) continue;
                         CharSequence lblCs = ri.loadLabel(pm);
-                        String lbl = lblCs != null ? lblCs.toString().trim() : "System EQ";
+                        String lbl = lblCs != null ? lblCs.toString().trim() : "EQ ของระบบ";
                         found.put(pkg, new AppEntry(pkg, lbl, true));
                     }
                 }
@@ -756,6 +733,12 @@ public final class SystemBridge {
             return true;
         } catch (Throwable ignored) {}
 
+        try {
+            Intent sound = new Intent(Settings.ACTION_SOUND_SETTINGS);
+            sound.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            appCtx.startActivity(sound);
+            return true;
+        } catch (Throwable ignored) {}
         return false;
     }
 
@@ -865,7 +848,7 @@ public final class SystemBridge {
             try {
                 Toast.makeText(
                         appCtx,
-                        "Enable 'DriveOS Recent Apps' in Accessibility",
+                        "เปิด 'DriveOS Recent Apps' ในหน้าการช่วยเหลือพิเศษก่อน",
                         Toast.LENGTH_LONG).show();
             } catch (Throwable ignored) {}
         });
@@ -873,7 +856,7 @@ public final class SystemBridge {
     }
 
     // -------------------------------------------------------------------------
-    // Volume & Hardware Equalizer (Page 2)
+    // Volume
     // -------------------------------------------------------------------------
 
     public void adjustVolume(boolean up) {
@@ -898,121 +881,6 @@ public final class SystemBridge {
                 listener.onSystemStateUpdated();
             }
         } catch (Throwable ignored) {}
-    }
-
-    private void initAudioEffects() {
-        if (Build.VERSION.SDK_INT >= 28) {
-            eq13Engine = Api28EqHelper.tryCreate();
-        }
-        if (eq13Engine == null) {
-            try {
-                equalizer = new Equalizer(0, 0);
-                equalizer.setEnabled(true);
-            } catch (Throwable ignored) {
-                equalizer = null;
-            }
-        }
-        try {
-            bassBoost = new BassBoost(0, 0);
-            bassBoost.setEnabled(true);
-        } catch (Throwable ignored) {
-            bassBoost = null;
-        }
-        try {
-            virtualizer = new Virtualizer(0, 0);
-            virtualizer.setEnabled(true);
-        } catch (Throwable ignored) {
-            virtualizer = null;
-        }
-    }
-
-    public void applyEqParams(String csv) {
-        if (csv == null || csv.isEmpty()) return;
-        String[] parts = csv.split(",");
-        if (parts.length < 7) return;
-        try {
-            float[] gainsDb = new float[13];
-            int bassIdx;
-            int virtIdx;
-            if (parts.length >= 15) {
-                for (int i = 0; i < 13; i++) {
-                    int val = Math.max(-100, Math.min(100, Integer.parseInt(parts[i].trim())));
-                    gainsDb[i] = val * 0.12f; // -12dB .. +12dB
-                }
-                bassIdx = 13;
-                virtIdx = 14;
-            } else {
-                // Legacy 5-band fallback
-                float[] old = new float[5];
-                for (int i = 0; i < 5; i++) {
-                    int val = Math.max(-100, Math.min(100, Integer.parseInt(parts[i].trim())));
-                    old[i] = val * 0.12f;
-                }
-                for (int i = 0; i < 13; i++) {
-                    float pos = i * 4f / 12f;
-                    int lo = Math.min(4, (int) Math.floor(pos));
-                    int hi = Math.min(4, lo + 1);
-                    float frac = pos - lo;
-                    gainsDb[i] = old[lo] + (old[hi] - old[lo]) * frac;
-                }
-                bassIdx = 5;
-                virtIdx = 6;
-            }
-
-            if (eq13Engine != null && Build.VERSION.SDK_INT >= 28) {
-                ((Api28EqHelper) eq13Engine).applyGainsDb(gainsDb);
-            } else if (equalizer != null) {
-                short bands = equalizer.getNumberOfBands();
-                short[] range = equalizer.getBandLevelRange();
-                short minLvl = range[0];
-                short maxLvl = range[1];
-                for (short b = 0; b < bands; b++) {
-                    float freqHz = Math.max(20f, equalizer.getCenterFreq(b) / 1000f);
-                    float db = sampleEq13AtFreqHz(gainsDb, freqHz);
-                    float norm = Math.max(0f, Math.min(1f, (db + 12f) / 24f));
-                    short target = (short) (minLvl + Math.round(norm * (maxLvl - minLvl)));
-                    equalizer.setBandLevel(b, target);
-                }
-            }
-
-            if (bassBoost != null && bassBoost.getStrengthSupported()) {
-                int bass = Integer.parseInt(parts[bassIdx].trim()); // 0..100
-                bassBoost.setStrength((short) Math.max(0, Math.min(1000, bass * 10)));
-            }
-            if (virtualizer != null && virtualizer.getStrengthSupported()) {
-                int virt = Integer.parseInt(parts[virtIdx].trim()); // 0..100
-                virtualizer.setStrength((short) Math.max(0, Math.min(1000, virt * 10)));
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static float sampleEq13AtFreqHz(float[] gainsDb, float freqHz) {
-        if (freqHz <= EQ13_CENTERS_HZ[0]) return gainsDb[0];
-        int last = EQ13_CENTERS_HZ.length - 1;
-        if (freqHz >= EQ13_CENTERS_HZ[last]) return gainsDb[last];
-        double logF = Math.log(freqHz);
-        for (int i = 0; i < last; i++) {
-            if (freqHz <= EQ13_CENTERS_HZ[i + 1]) {
-                double l0 = Math.log(EQ13_CENTERS_HZ[i]);
-                double l1 = Math.log(EQ13_CENTERS_HZ[i + 1]);
-                float t = (float) ((logF - l0) / Math.max(1e-6, l1 - l0));
-                return gainsDb[i] + (gainsDb[i + 1] - gainsDb[i]) * t;
-            }
-        }
-        return gainsDb[last];
-    }
-
-    private void releaseAudioEffects() {
-        if (eq13Engine != null && Build.VERSION.SDK_INT >= 28) {
-            try { ((Api28EqHelper) eq13Engine).release(); } catch (Throwable ignored) {}
-            eq13Engine = null;
-        }
-        try { if (equalizer != null) equalizer.release(); } catch (Throwable ignored) {}
-        try { if (bassBoost != null) bassBoost.release(); } catch (Throwable ignored) {}
-        try { if (virtualizer != null) virtualizer.release(); } catch (Throwable ignored) {}
-        equalizer = null;
-        bassBoost = null;
-        virtualizer = null;
     }
 
     // -------------------------------------------------------------------------
@@ -1225,7 +1093,7 @@ public final class SystemBridge {
                     if (album.isEmpty()) album = ni.album;
                 }
             }
-            if (title.isEmpty()) title = appLbl.isEmpty() ? "Media Playing" : appLbl;
+            if (title.isEmpty()) title = appLbl.isEmpty() ? "กำลังเล่นเพลง" : appLbl;
             if (album.isEmpty() && !appLbl.isEmpty() && !appLbl.equalsIgnoreCase(title) && !appLbl.equalsIgnoreCase(artist)) {
                 album = appLbl;
             }
@@ -1291,9 +1159,9 @@ public final class SystemBridge {
 
         if (!hasAccess) {
             NativeBridge.nativeUpdateMedia(
-                    musicActive ? "Audio Playing" : "Enable Media Access",
-                    "Tap album art to allow song & cover",
-                    "Supports Spotify, YouTube, all apps",
+                    musicActive ? "กำลังเล่นเสียง" : "ยังอ่านชื่อเพลงไม่ได้",
+                    "แตะรูปปกเพื่อเปิดสิทธิ์",
+                    "",
                     "",
                     musicActive,
                     0f,
@@ -1301,8 +1169,8 @@ public final class SystemBridge {
                     0L);
         } else {
             NativeBridge.nativeUpdateMedia(
-                    musicActive ? "Audio Playing" : "No Media Playing",
-                    musicActive ? "Active audio stream" : "Tap album art to open player",
+                    musicActive ? "กำลังเล่นเสียง" : "ยังไม่มีเพลงเล่น",
+                    musicActive ? "" : "แตะรูปปกเพื่อเปิดแอปเพลง",
                     "",
                     "",
                     musicActive,
@@ -1327,7 +1195,7 @@ public final class SystemBridge {
         String title = extractMetaTitle(meta);
         String artist = extractMetaArtist(meta);
         String album = extractMetaAlbum(meta);
-        if (title.isEmpty()) title = appLbl.isEmpty() ? "Media Playing" : appLbl;
+        if (title.isEmpty()) title = appLbl.isEmpty() ? "กำลังเล่นเพลง" : appLbl;
         if (album.isEmpty() && !appLbl.isEmpty() && !appLbl.equalsIgnoreCase(title) && !appLbl.equalsIgnoreCase(artist)) {
             album = appLbl;
         }
@@ -1697,104 +1565,6 @@ public final class SystemBridge {
         } catch (Throwable ignored) {}
     }
 
-    @SuppressLint("MissingPermission")
-    private void closeActiveBtGatt() {
-        mainHandler.removeCallbacks(closeBtGattTimeoutRunnable);
-        BluetoothGatt g = activeBtGatt;
-        activeBtGatt = null;
-        if (g != null) {
-            try { g.disconnect(); } catch (Throwable ignored) {}
-            try { g.close(); } catch (Throwable ignored) {}
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private void probeBleGattTelemetryIfNeeded(final BluetoothDevice dev) {
-        if (dev == null || !isResumed || displayBlackout || !hasBluetoothConnectPermission()) return;
-        final String addr = safeStr(dev.getAddress());
-        if (addr.isEmpty()) return;
-
-        int type = dev.getType();
-        if (type != BluetoothDevice.DEVICE_TYPE_LE && type != BluetoothDevice.DEVICE_TYPE_DUAL) {
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        boolean hasBat = btBatteryByAddr.containsKey(addr);
-        boolean hasSig = btHfpSignalByAddr.containsKey(addr) || btRssiSignalByAddr.containsKey(addr);
-        if (hasBat && hasSig && addr.equals(lastGattProbeAddr) && (now - lastGattProbeMs) < 30000L) {
-            return;
-        }
-        if (addr.equals(lastGattProbeAddr) && (now - lastGattProbeMs) < 15000L) {
-            return;
-        }
-        lastGattProbeAddr = addr;
-        lastGattProbeMs = now;
-
-        mainHandler.post(() -> {
-            if (!isResumed || displayBlackout || !hasBluetoothConnectPermission()) return;
-            closeActiveBtGatt();
-            try {
-                BluetoothGattCallback cb = new BluetoothGattCallback() {
-                    @Override
-                    public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
-                        if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
-                            try { gatt.readRemoteRssi(); } catch (Throwable ignored) {}
-                            try { gatt.discoverServices(); } catch (Throwable ignored) {}
-                        } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                            closeActiveBtGatt();
-                        }
-                    }
-
-                    @Override
-                    public void onReadRemoteRssi(BluetoothGatt gatt, int rssi, int status) {
-                        if (status == BluetoothGatt.GATT_SUCCESS && rssi < 0) {
-                            btRssiSignalByAddr.put(addr, mapRssiToBars(rssi));
-                            refreshBluetoothAsync();
-                        }
-                    }
-
-                    @Override
-                    public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-                        if (status == BluetoothGatt.GATT_SUCCESS) {
-                            try {
-                                BluetoothGattService svc = gatt.getService(UUID_BATTERY_SERVICE);
-                                if (svc != null) {
-                                    BluetoothGattCharacteristic ch = svc.getCharacteristic(UUID_BATTERY_LEVEL_CHAR);
-                                    if (ch != null && gatt.readCharacteristic(ch)) {
-                                        return;
-                                    }
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                        closeActiveBtGatt();
-                    }
-
-                    @Override
-                    @SuppressWarnings("deprecation")
-                    public void onCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
-                        if (status == BluetoothGatt.GATT_SUCCESS
-                                && characteristic != null
-                                && UUID_BATTERY_LEVEL_CHAR.equals(characteristic.getUuid())) {
-                            byte[] val = characteristic.getValue();
-                            if (val != null && val.length > 0) {
-                                int pct = val[0] & 0xFF;
-                                if (pct <= 100) {
-                                    btBatteryByAddr.put(addr, pct);
-                                    refreshBluetoothAsync();
-                                }
-                            }
-                        }
-                        closeActiveBtGatt();
-                    }
-                };
-                activeBtGatt = dev.connectGatt(appCtx, false, cb, BluetoothDevice.TRANSPORT_LE);
-                mainHandler.postDelayed(closeBtGattTimeoutRunnable, 6000L);
-            } catch (Throwable ignored) {
-                closeActiveBtGatt();
-            }
-        });
-    }
-
     private static int parseVendorHeadsetBattery(Intent intent) {
         try {
             String cmd = safeStr(intent.getStringExtra(BluetoothHeadset.EXTRA_VENDOR_SPECIFIC_HEADSET_EVENT_CMD));
@@ -1859,14 +1629,14 @@ public final class SystemBridge {
         bgExec.execute(() -> {
             try {
                 if (!hasBluetoothConnectPermission()) {
-                    NativeBridge.nativeUpdateBluetooth(true, false, "Tap for Bluetooth", -1, -1);
+                    NativeBridge.nativeUpdateBluetooth(true, false, "", -1, -1, false);
                     mainHandler.post(listener::onSystemStateUpdated);
                     return;
                 }
                 initBluetoothProfiles();
                 BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
                 if (adapter == null) {
-                    NativeBridge.nativeUpdateBluetooth(false, false, "No Bluetooth", -1, -1);
+                    NativeBridge.nativeUpdateBluetooth(false, false, "", -1, -1, false);
                     mainHandler.post(listener::onSystemStateUpdated);
                     return;
                 }
@@ -1936,15 +1706,27 @@ public final class SystemBridge {
                     } else if (rssiSig != null) {
                         sigBars = rssiSig;
                     }
-                    if (batPct < 0 || sigBars < 0) {
-                        probeBleGattTelemetryIfNeeded(connectedDev);
-                    }
                 }
 
-                NativeBridge.nativeUpdateBluetooth(enabled, connected, devName, batPct, sigBars);
+                NativeBridge.nativeUpdateBluetooth(
+                        enabled, connected, devName, batPct, sigBars, enabled && isPhoneConnected(adapter));
                 mainHandler.post(listener::onSystemStateUpdated);
             } catch (Throwable ignored) {}
         });
+    }
+
+    /** True only for a paired phone; a connected speaker or headset does not count. */
+    @SuppressLint("MissingPermission")
+    private static boolean isPhoneConnected(BluetoothAdapter adapter) {
+        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+        if (bonded == null) return false;
+        for (BluetoothDevice d : bonded) {
+            BluetoothClass cls = d.getBluetoothClass();
+            if (cls != null && cls.getMajorDeviceClass() == BluetoothClass.Device.Major.PHONE && isDeviceConnected(d)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isDeviceConnected(BluetoothDevice device) {
@@ -1955,36 +1737,6 @@ public final class SystemBridge {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    public void refreshLastCallAsync() {
-        bgExec.execute(() -> {
-            if (appCtx.checkSelfPermission(Manifest.permission.READ_CALL_LOG)
-                    != PackageManager.PERMISSION_GRANTED) {
-                return;
-            }
-            Cursor c = null;
-            try {
-                c = appCtx.getContentResolver().query(
-                        CallLog.Calls.CONTENT_URI,
-                        new String[]{CallLog.Calls.NUMBER, CallLog.Calls.CACHED_NAME, CallLog.Calls.DATE, CallLog.Calls.TYPE},
-                        null, null, CallLog.Calls.DATE + " DESC");
-                if (c != null && c.moveToFirst()) {
-                    String num = safeStr(c.getString(0));
-                    String name = safeStr(c.getString(1));
-                    long dateMs = c.getLong(2);
-                    int type = c.getInt(3);
-                    String display = !name.isEmpty() ? name : num;
-                    String dateStr = new SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(new Date(dateMs));
-                    NativeBridge.nativeUpdateLastCall(display, dateStr, type);
-                    mainHandler.post(listener::onSystemStateUpdated);
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                if (c != null) c.close();
-            }
-        });
     }
 
     // -------------------------------------------------------------------------
@@ -2361,16 +2113,9 @@ public final class SystemBridge {
                     int humidity = (int) Math.round(extractJsonNumber(sub, "\"relative_humidity_2m\":", -1.0));
 
                     String city = resolveCityName(lat, lon);
-                    NativeBridge.nativeUpdateWeather(
-                            (int) Math.round(temp),
-                            (int) Math.round(feels),
-                            wmo,
-                            isDay,
-                            windKmh,
-                            gustKmh,
-                            humidity,
-                            city,
-                            true);
+                    saveLastWeather((int) Math.round(temp), (int) Math.round(feels), wmo, isDay,
+                            windKmh, gustKmh, humidity, city);
+                    restoreLastWeather();
                     success = true;
                     mainHandler.post(listener::onSystemStateUpdated);
                 }
@@ -2387,6 +2132,30 @@ public final class SystemBridge {
         });
     }
 
+    private void saveLastWeather(int temp, int feels, int wmo, boolean isDay, int wind, int gust, int humidity, String city) {
+        appCtx.getSharedPreferences(PREFS_WEATHER, Context.MODE_PRIVATE).edit()
+                .putInt("temp", temp).putInt("feels", feels).putInt("wmo", wmo).putBoolean("isDay", isDay)
+                .putInt("wind", wind).putInt("gust", gust).putInt("humidity", humidity)
+                .putString("city", city).putLong("at", System.currentTimeMillis())
+                .apply();
+    }
+
+    /** Shows the last weather that was fetched, so a start without internet still has it (with its age). */
+    private void restoreLastWeather() {
+        SharedPreferences p = appCtx.getSharedPreferences(PREFS_WEATHER, Context.MODE_PRIVATE);
+        long at = p.getLong("at", 0L);
+        if (at <= 0L) return;
+        weatherUpdatedMs = at;
+        NativeBridge.nativeUpdateWeather(
+                p.getInt("temp", 0), p.getInt("feels", 0), p.getInt("wmo", 0), p.getBoolean("isDay", true),
+                p.getInt("wind", 0), p.getInt("gust", 0), p.getInt("humidity", -1), p.getString("city", ""), true);
+    }
+
+    /** Wall-clock time the displayed weather was fetched, or 0 when there is none. */
+    public long getWeatherUpdatedMs() {
+        return weatherUpdatedMs;
+    }
+
     private String resolveCityName(double lat, double lon) {
         try {
             if (Geocoder.isPresent()) {
@@ -2400,7 +2169,7 @@ public final class SystemBridge {
                 }
             }
         } catch (Throwable ignored) {}
-        return hasGpsCoords ? "Your Location" : "Local Weather";
+        return hasGpsCoords ? "ตำแหน่งปัจจุบัน" : "กรุงเทพฯ";
     }
 
     private static double extractJsonNumber(String json, String key, double fallback) {

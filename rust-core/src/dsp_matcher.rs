@@ -5,9 +5,8 @@
 //! CarPlay/Android Auto bridge apps, Radio/DAB, Bluetooth Music, and Phone apps.
 
 use crate::config::{
-    AppSlot, INTERNAL_ANDROID_AUTO_PKG, INTERNAL_BT_AUDIO_PKG, INTERNAL_CARPLAY_PKG,
-    INTERNAL_DAB_PKG, INTERNAL_PHONE_PKG, INTERNAL_RADIO_PKG, INTERNAL_SETTINGS_PKG,
-    MAX_HOME_SLOTS, MAX_PAGE3_SLOTS,
+    AppSlot, INTERNAL_MAP_PKG, INTERNAL_RADIO_PKG, INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG,
+    INTERNAL_USB_MUSIC_PKG, MAX_HOME_SLOTS,
 };
 
 #[derive(Debug, Clone)]
@@ -101,7 +100,7 @@ pub fn detect_best_dsp_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
         .map(|(_, a)| a)
 }
 
-/// Score an installed app for Navigation / Map suitability (Page 3 & Navi sidebar).
+/// Score an installed app for Navigation / Map suitability (Page 2 and the dock map button).
 pub fn score_map_app(app: &InstalledApp) -> i32 {
     let pkg = app.package_name.to_ascii_lowercase();
     let lbl = app.label.to_ascii_lowercase();
@@ -169,145 +168,59 @@ fn find_best_matching<'a>(apps: &'a [InstalledApp], patterns: &[&str], label_pat
     best.map(|(_, a)| a)
 }
 
-/// Populate the initial 7-slot Home Dock Grid on first launch, closely mirroring the
-/// 7 iconic car head unit slots from the reference image:
-/// [0] CarPlay / ZLink / CarLink
-/// [1] Android Auto / Maps
-/// [2] Digital Radio / Spotify / YouTube Music
-/// [3] Radio / FM
-/// [4] Bluetooth Audio / Music
-/// [5] Phone / BT Dialer
-/// [6] Settings (always mapped to Launcher Settings by default)
-pub fn build_default_home_slots(apps: &[InstalledApp]) -> [Option<AppSlot>; MAX_HOME_SLOTS] {
-    let mut slots: [Option<AppSlot>; MAX_HOME_SLOTS] = [None, None, None, None, None, None, None];
-    let mut used: Vec<String> = Vec::new();
-
-    let pick = |apps: &[InstalledApp], used: &mut Vec<String>, pkgs: &[&str], lbls: &[&str]| -> Option<AppSlot> {
-        let filtered: Vec<&InstalledApp> = apps
-            .iter()
-            .filter(|a| !used.contains(&a.package_name))
-            .collect();
-        let mut best: Option<(i32, &InstalledApp)> = None;
-        for app in filtered {
-            let pkg = app.package_name.to_ascii_lowercase();
-            let lbl = app.label.to_ascii_lowercase();
-            if pkg.contains("rustcar.launcher") {
-                continue;
-            }
-            let mut score = 0;
-            for (idx, p) in pkgs.iter().enumerate() {
-                if pkg.contains(p) {
-                    score += 100 - (idx as i32 * 4).min(60);
-                }
-            }
-            for l in lbls {
-                if lbl == *l {
-                    score += 75;
-                } else if lbl.contains(l) {
-                    score += 40;
-                }
-            }
-            if score > 0 && best.map_or(true, |(bs, _)| score > bs) {
-                best = Some((score, app));
-            }
-        }
-        best.map(|(_, a)| {
-            used.push(a.package_name.clone());
-            AppSlot::new(a.package_name.clone(), a.label.clone())
-        })
-    };
-
-    // Slot 0: Apple CarPlay (binds installed CarPlay/ZLink/CarLink bridge or falls back to internal slot)
-    slots[0] = pick(
-        apps,
-        &mut used,
-        &["zlink", "carlink", "tlink", "autokit", "carplay", "speedplay", "phonelink", "easyconnection", "headunit"],
-        &["carplay", "zlink", "carlink", "tlink", "autokit"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Apple CarPlay"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_CARPLAY_PKG, "Apple CarPlay")));
-
-    // Slot 1: Android Auto (binds installed Android Auto projection app or falls back to internal slot)
-    slots[1] = pick(
-        apps,
-        &mut used,
-        &["projection.gearhead", "androidauto", "headunit"],
-        &["android auto"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Android Auto"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_ANDROID_AUTO_PKG, "Android Auto")));
-
-    // Slot 2: Digital Radio / DAB+
-    slots[2] = pick(
-        apps,
-        &mut used,
-        &["dab", "digitalradio", "tunein"],
-        &["dab", "dab+", "digital radio"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Digital Radio"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_DAB_PKG, "Digital Radio")));
-
-    // Slot 3: Radio / FM
-    slots[3] = pick(
-        apps,
-        &mut used,
-        &[".radio", "fmradio", "syu.radio", "tw.radio", "microntek.radio", "ts.radio", "xyauto.radio"],
-        &["radio", "fm", "วิทยุ"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Radio"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_RADIO_PKG, "Radio")));
-
-    // Slot 4: Bluetooth Audio
-    slots[4] = pick(
-        apps,
-        &mut used,
-        &["btmusic", "btav", "bluetoothmusic", "a2dp", "syu.music"],
-        &["bt music", "bluetooth audio", "bluetooth music"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Bluetooth Audio"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_BT_AUDIO_PKG, "Bluetooth Audio")));
-
-    // Slot 5: Phone / BT Dialer
-    slots[5] = pick(
-        apps,
-        &mut used,
-        &["btphone", "syu.bt", "tw.bt", "dialer", "telecom", "phone"],
-        &["phone", "bt phone", "dialer", "โทรศัพท์", "โทร"],
-    )
-    .map(|s| AppSlot::new(s.package_name, "Phone"))
-    .or_else(|| Some(AppSlot::new(INTERNAL_PHONE_PKG, "Phone")));
-
-    // Slot 6: Launcher Settings (always works out of the box!)
-    slots[6] = Some(AppSlot::new(INTERNAL_SETTINGS_PKG, "Settings"));
-
-    slots
+/// Find the app that receives Android Auto from the phone (ZLink, TLink, Headunit Reloaded, ...).
+/// Google's own `projection.gearhead` is the phone-side app: opening it on a head unit only shows
+/// phone settings, so it is never chosen automatically.
+pub fn detect_best_aa_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
+    let receivers: Vec<InstalledApp> = apps
+        .iter()
+        .filter(|a| !a.package_name.contains("projection.gearhead"))
+        .cloned()
+        .collect();
+    let found = find_best_matching(
+        &receivers,
+        &[
+            "androidauto", "gb.xxy.hr", "headunit", "zlink", "tlink", "autokit", "carlink",
+            "speedplay", "phonelink", "carplay",
+        ],
+        &["android auto", "androidauto", "headunit", "zlink", "tlink", "autokit", "carlink"],
+    )?;
+    apps.iter().find(|a| a.package_name == found.package_name)
 }
 
-/// Populate Page 3 user custom app grid with useful navigation/driving apps initially,
-/// leaving remaining slots open for user customization.
-pub fn build_default_page3_slots(apps: &[InstalledApp], primary_map_pkg: &str) -> [Option<AppSlot>; MAX_PAGE3_SLOTS] {
-    let mut slots: [Option<AppSlot>; MAX_PAGE3_SLOTS] = [None, None, None, None, None, None, None];
-    let mut idx = 0;
-
-    // Put secondary map / travel / music / camera / OBD apps onto Page 3 initially
-    let keywords = [
-        "maps", "waze", "sygic", "here", "osmand", "spotify", "youtube", "dvr", "torque", "obd", "chrome",
-    ];
-    for app in apps {
-        if idx >= 4 {
-            // Leave slots 4..7 empty so user immediately sees they can add their own apps!
-            break;
-        }
-        if app.package_name == primary_map_pkg || app.package_name.contains("rustcar.launcher") {
-            continue;
-        }
-        let pkg = app.package_name.to_ascii_lowercase();
-        if keywords.iter().any(|k| pkg.contains(k)) {
-            slots[idx] = Some(AppSlot::new(app.package_name.clone(), app.label.clone()));
-            idx += 1;
-        }
-    }
-    slots
+/// Default 5-button dock: Radio, USB music, Map, head-unit sound, Settings.
+/// Radio and USB music bind to the factory app when one is found; otherwise tapping them asks.
+pub fn build_default_home_slots(apps: &[InstalledApp]) -> [Option<AppSlot>; MAX_HOME_SLOTS] {
+    // Streaming apps also match "music", but they are not the USB player
+    let local: Vec<InstalledApp> = apps
+        .iter()
+        .filter(|a| {
+            let p = a.package_name.to_ascii_lowercase();
+            !["spotify", "youtube", "google", "tidal", "deezer", "joox"].iter().any(|s| p.contains(s))
+        })
+        .cloned()
+        .collect();
+    let bind = |found: Option<&InstalledApp>, fallback: &str, label: &str| {
+        let pkg = found.map_or(fallback, |a| a.package_name.as_str());
+        Some(AppSlot::new(pkg, label))
+    };
+    let radio = find_best_matching(
+        &local,
+        &["syu.radio", "tw.radio", "microntek.radio", "ts.radio", "xyauto.radio", "fmradio", ".radio"],
+        &["radio", "fm radio", "วิทยุ"],
+    );
+    let usb = find_best_matching(
+        &local,
+        &["syu.music", "tw.music", "microntek.music", "ts.music", "xyauto.music", "usbmusic", ".music"],
+        &["usb music", "music", "เพลง"],
+    );
+    [
+        bind(radio, INTERNAL_RADIO_PKG, "วิทยุ"),
+        bind(usb, INTERNAL_USB_MUSIC_PKG, "เพลง USB"),
+        bind(None, INTERNAL_MAP_PKG, "แผนที่"),
+        bind(None, INTERNAL_SOUND_PKG, "เสียงของจอ"),
+        bind(None, INTERNAL_SETTINGS_PKG, "ตั้งค่า"),
+    ]
 }
 
 pub fn detect_best_phone_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {

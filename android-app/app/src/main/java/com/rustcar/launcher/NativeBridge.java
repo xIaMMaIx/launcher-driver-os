@@ -31,7 +31,6 @@ public final class NativeBridge {
     public static final int ACTION_OPEN_HOME_SETTINGS = 15;
     public static final int ACTION_OPEN_NOTIFICATION_ACCESS = 16;
     public static final int ACTION_REQUEST_PERMISSIONS = 17;
-    public static final int ACTION_APPLY_EQ = 18;
     public static final int ACTION_REBUILD_BG = 19;
     public static final int ACTION_OPEN_SYSTEM_SETTINGS = 20;
     public static final int ACTION_SET_SCREEN_OFF = 21;
@@ -39,12 +38,10 @@ public final class NativeBridge {
     public static final int ACTION_OPEN_RECENTS = 23;
     public static final int ACTION_OPEN_WIFI = 24;
 
-    public static final String INTERNAL_CARPLAY_PKG = "internal://carplay";
-    public static final String INTERNAL_ANDROID_AUTO_PKG = "internal://android_auto";
-    public static final String INTERNAL_DAB_PKG = "internal://dab";
     public static final String INTERNAL_RADIO_PKG = "internal://radio";
-    public static final String INTERNAL_BT_AUDIO_PKG = "internal://bt_audio";
-    public static final String INTERNAL_PHONE_PKG = "internal://phone";
+    public static final String INTERNAL_USB_MUSIC_PKG = "internal://usb_music";
+    public static final String INTERNAL_MAP_PKG = "internal://map";
+    public static final String INTERNAL_SOUND_PKG = "internal://sound";
     public static final String INTERNAL_SETTINGS_PKG = "internal://settings";
 
     private NativeBridge() {}
@@ -93,17 +90,13 @@ public final class NativeBridge {
             boolean connected,
             String deviceName,
             int batteryPct,
-            int signalBars);
+            int signalBars,
+            boolean phoneConnected);
 
     public static native void nativeUpdateWifi(
             boolean enabled,
             boolean connected,
             int level);
-
-    public static native void nativeUpdateLastCall(
-            String number,
-            String dateStr,
-            int callType);
 
     public static native void nativeUpdateGps(
             float speedKmh,

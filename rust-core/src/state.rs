@@ -4,32 +4,15 @@
 use std::collections::VecDeque;
 
 use crate::config::{
-    AppSlot, BgMode, LauncherConfig, EQ_BAND_COUNT, EQ_PRESET_COUNT, INTERNAL_ANDROID_AUTO_PKG,
-    INTERNAL_BT_AUDIO_PKG, INTERNAL_CARPLAY_PKG, INTERNAL_DAB_PKG, INTERNAL_PHONE_PKG,
-    INTERNAL_RADIO_PKG, INTERNAL_SETTINGS_PKG, MAX_HOME_SLOTS,
+    AppSlot, BgMode, LauncherConfig, DOCK_VERSION, INTERNAL_MAP_PKG, INTERNAL_RADIO_PKG,
+    INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG, INTERNAL_USB_MUSIC_PKG, MAX_HOME_SLOTS,
 };
 use crate::dsp_matcher::{
-    build_default_home_slots, build_default_page3_slots, detect_best_dsp_app, detect_best_map_app,
+    build_default_home_slots, detect_best_aa_app, detect_best_dsp_app, detect_best_map_app,
     detect_best_phone_app, detect_best_voice_app, InstalledApp,
 };
-use crate::layout::{Layout, Rect};
-use crate::physics::{ListScroller, PagerPhysics};
-
-pub const EQ_BAND_LABELS: [&str; EQ_BAND_COUNT] = [
-    "50Hz", "80Hz", "125Hz", "200Hz", "315Hz", "630Hz", "1kHz",
-    "1.6kHz", "2.5kHz", "4kHz", "6.3kHz", "10kHz", "16kHz",
-];
-pub const EQ_PRESET_NAMES: [&str; EQ_PRESET_COUNT] = [
-    "Flat", "Bass", "Rock", "Pop", "Jazz", "Vocal", "Custom 1", "Custom 2",
-];
-pub const EQ_PRESET_VALUES: [[i32; EQ_BAND_COUNT]; 6] = [
-    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],                    // Flat
-    [85, 75, 55, 30, 10, 0, 0, 5, 10, 15, 20, 25, 20],          // Bass
-    [55, 45, 30, 10, -10, -20, -15, 0, 20, 35, 45, 55, 50],     // Rock
-    [-15, -5, 15, 30, 40, 45, 35, 25, 15, 10, 0, -10, -15],     // Pop
-    [35, 25, 15, 0, -15, -20, -10, 10, 25, 35, 45, 40, 30],     // Jazz
-    [-25, -20, -10, 10, 30, 55, 65, 60, 45, 25, 10, 0, -10],    // Vocal
-];
+use crate::layout::{Layout, LayoutOptions, Rect};
+use crate::physics::{ListScroller, PagerPhysics, PAGE_COUNT};
 
 pub const SOLID_COLOR_SWATCHES: [u32; 6] = [
     0xFF000000, // Pure Black
@@ -43,7 +26,7 @@ pub const SOLID_COLOR_SWATCHES: [u32; 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerTarget {
     HomeSlot(usize),
-    Page3Slot(usize),
+    AndroidAuto,
     DspApp,
     MapApp,
 }
@@ -81,7 +64,6 @@ pub mod action_kind {
     pub const OPEN_HOME_SETTINGS: i32 = 15;
     pub const OPEN_NOTIFICATION_ACCESS: i32 = 16;
     pub const REQUEST_PERMISSIONS: i32 = 17;
-    pub const APPLY_EQ: i32 = 18;
     pub const REBUILD_BG: i32 = 19;
     pub const OPEN_SYSTEM_SETTINGS: i32 = 20;
     pub const SET_SCREEN_OFF: i32 = 21;
@@ -105,9 +87,9 @@ pub struct MediaState {
 impl Default for MediaState {
     fn default() -> Self {
         Self {
-            title: "No Media Playing".to_string(),
-            artist: "Tap album art to open player".to_string(),
-            album: "Ready".to_string(),
+            title: "ยังไม่มีเพลงเล่น".to_string(),
+            artist: "แตะรูปปกเพื่อเปิดแอปเพลง".to_string(),
+            album: String::new(),
             package_name: String::new(),
             is_playing: false,
             progress: 0.0,
@@ -158,7 +140,7 @@ impl Default for WeatherState {
             humidity_pct: -1,
             has_data: false,
             condition_code: weather_cond::CLEAR_DAY,
-            location: "Tap to update".to_string(),
+            location: "".to_string(),
         }
     }
 }
@@ -244,23 +226,6 @@ impl Default for WifiState {
 }
 
 #[derive(Debug, Clone)]
-pub struct CallState {
-    pub number: String,
-    pub date_str: String,
-    pub call_type: i32, // 1=incoming, 2=outgoing, 3=missed, 0=none
-}
-
-impl Default for CallState {
-    fn default() -> Self {
-        Self {
-            number: "Quick Dial".to_string(),
-            date_str: "Tap to call".to_string(),
-            call_type: 0,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct GpsState {
     pub speed_kmh: f32,
     pub bearing_deg: f32,
@@ -274,7 +239,7 @@ impl Default for GpsState {
             speed_kmh: 0.0,
             bearing_deg: 0.0,
             has_fix: false,
-            coords_str: "Waiting for GPS...".to_string(),
+            coords_str: "รอสัญญาณ GPS".to_string(),
         }
     }
 }
@@ -286,9 +251,6 @@ enum DragMode {
     HorizontalPage,
     VerticalOverlay,
     MediaSeek,
-    EqBand(usize),
-    EqBass,
-    EqVirt,
 }
 
 #[derive(Debug, Clone)]
@@ -306,13 +268,15 @@ pub mod settings_id {
     pub const BG_GALLERY: i32 = 106;
     pub const SWATCH_BASE: i32 = 120; // 120..125
 
-    pub const TOGGLE_AUTO_DSP: i32 = 200;
     pub const PICK_DSP_APP: i32 = 201;
     pub const TOGGLE_AUTO_MAP: i32 = 202;
     pub const PICK_MAP_APP: i32 = 203;
+    pub const DRIVER_SIDE: i32 = 204;
+    pub const PICK_AA_APP: i32 = 205;
+    pub const WIFI_SETTINGS: i32 = 206;
 
     pub const EDIT_HOME_GRID: i32 = 300;
-    pub const EDIT_PAGE3_GRID: i32 = 301;
+    pub const REFRESH_WEATHER: i32 = 301;
     pub const TOGGLE_24H: i32 = 302;
     pub const TOGGLE_CELSIUS: i32 = 303;
     pub const SET_DEFAULT_LAUNCHER: i32 = 304;
@@ -325,11 +289,12 @@ pub struct LauncherEngine {
     pub config_dir: String,
     pub config: LauncherConfig,
     pub layout: Layout,
+    /// Increases whenever `layout` changes, so Java knows to fetch the rects again.
+    pub layout_rev: i32,
     pub pager: PagerPhysics,
     pub overlay_scroll: ListScroller,
     pub overlay: Overlay,
     pub edit_mode: bool,
-    pub eq_save_mode: bool,
     pub screen_off: bool,
     swallow_wake_gesture: bool,
 
@@ -338,7 +303,7 @@ pub struct LauncherEngine {
     pub weather: WeatherState,
     pub bluetooth: BluetoothState,
     pub wifi: WifiState,
-    pub last_call: CallState,
+    pub phone_connected: bool,
     pub gps: GpsState,
 
     pub volume_pct: i32,
@@ -346,9 +311,7 @@ pub struct LauncherEngine {
     pub toast_msg: String,
     pub toast_timer: f32,
 
-    // Page 2 DSP / Page 3 Map smart auto-launch settle timers
-    dsp_visit_armed: bool,
-    dsp_settle_timer: f32,
+    // Page 2 map auto-launch settle timer
     map_visit_armed: bool,
     map_settle_timer: f32,
     last_settled_page: usize,
@@ -374,11 +337,11 @@ impl LauncherEngine {
             config_dir,
             config,
             layout: Layout::default(),
+            layout_rev: 0,
             pager: PagerPhysics::default(),
             overlay_scroll: ListScroller::default(),
             overlay: Overlay::None,
             edit_mode: false,
-            eq_save_mode: false,
             screen_off: false,
             swallow_wake_gesture: false,
             installed_apps: Vec::new(),
@@ -386,14 +349,12 @@ impl LauncherEngine {
             weather: WeatherState::default(),
             bluetooth: BluetoothState::default(),
             wifi: WifiState::default(),
-            last_call: CallState::default(),
+            phone_connected: false,
             gps: GpsState::default(),
             volume_pct: 50,
             volume_osd_timer: 0.0,
             toast_msg: String::new(),
             toast_timer: 0.0,
-            dsp_visit_armed: true,
-            dsp_settle_timer: 0.0,
             map_visit_armed: true,
             map_settle_timer: 0.0,
             last_settled_page: 0,
@@ -408,15 +369,35 @@ impl LauncherEngine {
             pressed_sidebar: -1,
             actions: VecDeque::with_capacity(8),
         };
-        // Trigger initial background build (Pure Black #000000 on first launch!) and apply persisted EQ
+        // Trigger initial background build (Pure Black #000000 on first launch!)
         engine.push_action(action_kind::REBUILD_BG, String::new());
-        engine.emit_apply_eq();
         engine
     }
 
     pub fn resize(&mut self, width: f32, height: f32, density: f32) {
-        self.layout = Layout::compute(width, height, density);
+        self.layout.width = width;
+        self.layout.height = height;
+        self.layout.density = density;
+        self.relayout();
+    }
+
+    /// Recompute every rect for the current screen size, driver side and phone state.
+    fn relayout(&mut self) {
+        let opts = LayoutOptions {
+            driver_right: self.config.driver_right,
+            phone_connected: self.phone_connected,
+        };
+        self.layout = Layout::compute(self.layout.width, self.layout.height, self.layout.density, opts);
+        self.layout_rev = self.layout_rev.wrapping_add(1);
         self.update_overlay_max_scroll();
+    }
+
+    /// A phone (not a speaker or headset) connected or disconnected over Bluetooth.
+    pub fn update_phone_connected(&mut self, connected: bool) {
+        if self.phone_connected != connected {
+            self.phone_connected = connected;
+            self.relayout();
+        }
     }
 
     pub fn set_installed_apps(&mut self, apps: Vec<InstalledApp>) {
@@ -436,6 +417,12 @@ impl LauncherEngine {
                 self.config.map_label = map.label.clone();
             }
         }
+        if self.config.aa_package.is_empty() {
+            if let Some(aa) = detect_best_aa_app(&self.installed_apps) {
+                self.config.aa_package = aa.package_name.clone();
+                self.config.aa_label = aa.label.clone();
+            }
+        }
         if self.config.phone_package.is_empty() {
             if let Some(ph) = detect_best_phone_app(&self.installed_apps) {
                 self.config.phone_package = ph.package_name.clone();
@@ -447,12 +434,10 @@ impl LauncherEngine {
             }
         }
 
-        // First launch initialization: populate default 7-slot grids while keeping bg_mode = PureBlack!
-        if !self.config.initialized {
+        // First launch, or a config saved with the old 7-slot dock: install the default dock
+        if !self.config.initialized || self.config.dock_version < DOCK_VERSION {
             self.config.home_slots = build_default_home_slots(&self.installed_apps);
-            self.config.page3_slots =
-                build_default_page3_slots(&self.installed_apps, &self.config.map_package);
-            self.config.bg_mode = BgMode::PureBlack;
+            self.config.dock_version = DOCK_VERSION;
             self.config.initialized = true;
             self.save_config();
         }
@@ -482,7 +467,7 @@ impl LauncherEngine {
             self.config.bg_mode = BgMode::CustomImage;
             self.save_config();
             self.push_action(action_kind::REBUILD_BG, String::new());
-            self.show_toast("Wallpaper updated");
+            self.show_toast("เปลี่ยนภาพพื้นหลังแล้ว");
         }
     }
 
@@ -504,7 +489,6 @@ impl LauncherEngine {
         }
         self.overlay = Overlay::None;
         self.edit_mode = false;
-        self.eq_save_mode = false;
         self.pager.snap_to(0);
     }
 
@@ -515,10 +499,6 @@ impl LauncherEngine {
         }
         if self.overlay != Overlay::None {
             self.overlay = Overlay::None;
-            return true;
-        }
-        if self.eq_save_mode {
-            self.eq_save_mode = false;
             return true;
         }
         if self.edit_mode {
@@ -537,7 +517,6 @@ impl LauncherEngine {
     /// Returns `false` when completely idle (0% CPU!).
     pub fn tick(&mut self, dt: f32, now_ms: i64) -> bool {
         if self.screen_off {
-            self.dsp_settle_timer = 0.0;
             self.map_settle_timer = 0.0;
             return false;
         }
@@ -571,48 +550,28 @@ impl LauncherEngine {
             }
         }
 
-        if self.pager.target_page != 1 {
-            self.eq_save_mode = false;
-        }
-
-        // Smart Page 2 DSP / Page 3 Map Auto-Launch settle logic:
-        // Wait 0.40s after settling on Page 2 before launching DSP app so fast swiping 1 -> 2 -> 3
-        // is NEVER hijacked by the external activity!
+        // Page 2 map auto-launch (off by default): wait 0.40s after settling so a quick swipe
+        // through the page never opens the external app.
         if self.overlay == Overlay::None && !self.edit_mode && self.pager.is_settled() {
             let page = self.pager.target_page;
             if page != self.last_settled_page {
                 if page != 1 {
-                    self.dsp_visit_armed = true;
-                    self.dsp_settle_timer = 0.0;
-                }
-                if page != 2 {
                     self.map_visit_armed = true;
                     self.map_settle_timer = 0.0;
                 }
                 self.last_settled_page = page;
             }
-
-            if page == 1 && self.config.auto_launch_dsp && self.dsp_visit_armed {
-                self.dsp_settle_timer += dt;
-                active = true;
-                if self.dsp_settle_timer >= 0.40 {
-                    self.dsp_visit_armed = false;
-                    self.dsp_settle_timer = 0.0;
-                    self.show_toast("Opening DSP / EQ...");
-                    self.push_action(action_kind::LAUNCH_DSP, self.config.dsp_package.clone());
-                }
-            } else if page == 2 && self.config.auto_launch_map && self.map_visit_armed {
+            if page == 1 && self.config.auto_launch_map && self.map_visit_armed {
                 self.map_settle_timer += dt;
                 active = true;
                 if self.map_settle_timer >= 0.40 {
                     self.map_visit_armed = false;
                     self.map_settle_timer = 0.0;
-                    self.show_toast("Opening Navigation...");
+                    self.show_toast("กำลังเปิดแผนที่");
                     self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
                 }
             }
         } else {
-            self.dsp_settle_timer = 0.0;
             self.map_settle_timer = 0.0;
         }
 
@@ -700,28 +659,6 @@ impl LauncherEngine {
                     return;
                 }
 
-                // Immediate 13-band EQ slider capture if touching an EQ slider on Page 2
-                if self.overlay == Overlay::None && self.pager.is_settled() && self.pager.target_page == 1 {
-                    let page_dx = (1.0 - self.pager.scroll_x) * self.layout.page_viewport.w;
-                    let lx = x - page_dx;
-                    for i in 0..EQ_BAND_COUNT {
-                        if self.layout.eq_sliders[i].contains(lx, y) {
-                            self.drag_mode = DragMode::EqBand(i);
-                            self.update_eq_band_from_y(i, y);
-                            return;
-                        }
-                    }
-                    if self.layout.eq_bass_slider.contains(lx, y) {
-                        self.drag_mode = DragMode::EqBass;
-                        self.update_bass_from_x(lx);
-                        return;
-                    }
-                    if self.layout.eq_virt_slider.contains(lx, y) {
-                        self.drag_mode = DragMode::EqVirt;
-                        self.update_virt_from_x(lx);
-                        return;
-                    }
-                }
             }
             1 => {
                 // MOVE
@@ -758,25 +695,6 @@ impl LauncherEngine {
                     DragMode::MediaSeek => {
                         self.update_media_seek_from_x(x);
                     }
-                    DragMode::EqBand(i) => {
-                        // Allow smooth single-finger curve drawing across all 13 bands
-                        let mut target_band = i;
-                        for j in 0..EQ_BAND_COUNT {
-                            let s = self.layout.eq_sliders[j];
-                            if x >= s.x && x <= s.right() {
-                                target_band = j;
-                                break;
-                            }
-                        }
-                        self.drag_mode = DragMode::EqBand(target_band);
-                        self.update_eq_band_from_y(target_band, y);
-                    }
-                    DragMode::EqBass => {
-                        self.update_bass_from_x(x);
-                    }
-                    DragMode::EqVirt => {
-                        self.update_virt_from_x(x);
-                    }
                     DragMode::None => {}
                 }
 
@@ -805,9 +723,6 @@ impl LauncherEngine {
                             let target_ms = self.media.position_ms.clamp(0, self.media.duration_ms);
                             self.push_action(action_kind::MEDIA_SEEK, target_ms.to_string());
                         }
-                    }
-                    DragMode::EqBand(_) | DragMode::EqBass | DragMode::EqVirt => {
-                        self.save_config();
                     }
                     DragMode::None => {}
                 }
@@ -839,7 +754,7 @@ impl LauncherEngine {
     }
 
     fn handle_long_press(&mut self, x: f32, y: f32) {
-        // Long press inside App Drawer pins app to the Home 7-slot grid!
+        // Long press inside App Drawer pins app to the Home dock
         if self.overlay == Overlay::AppDrawer {
             if let Some(app_idx) = self.hit_app_grid_item(x, y) {
                 if let Some(app) = self.installed_apps.get(app_idx).cloned() {
@@ -848,7 +763,7 @@ impl LauncherEngine {
                     match res {
                         Ok(idx) => {
                             self.save_config();
-                            self.show_toast(format!("Pinned {} to slot {}/7", app.label, idx + 1));
+                            self.show_toast(format!("ปักหมุด {} ที่ปุ่ม {}", app.label, idx + 1));
                         }
                         Err(msg) => {
                             self.show_toast(msg);
@@ -863,35 +778,24 @@ impl LauncherEngine {
             return;
         }
 
-        // Long press on Page 1 Home Dock toggles Edit Mode; on Page 2 Custom 1/2 saves active preset!
-        let page = self.pager.target_page;
-        if page == 0 && self.layout.home_dock_bg.contains(x, y) {
+        // Page 1: long press on the dock edits it, on Android Auto changes the app it opens
+        if self.pager.target_page != 0 {
+            return;
+        }
+        if self.layout.home_dock_bg.contains(x, y) {
             self.edit_mode = !self.edit_mode;
             self.show_toast(if self.edit_mode {
-                "Edit Mode: Tap X to remove or + to add (Max 7)"
+                "แก้ไขแถบปุ่ม: แตะ X เพื่อลบ แตะปุ่มเพื่อเปลี่ยนแอป"
             } else {
-                "Edit Mode finished"
+                "แก้ไขเสร็จแล้ว"
             });
-        } else if page == 1 && self.layout.eq_presets[6].contains(x, y) {
-            self.save_custom_eq_slot(1);
-        } else if page == 1 && self.layout.eq_presets[7].contains(x, y) {
-            self.save_custom_eq_slot(2);
-        } else if self.layout.clock_rect.contains(x, y) || self.layout.brand_rect.contains(x, y) {
-            self.open_overlay(Overlay::Settings);
+        } else if self.layout.aa_card.contains(x, y) {
+            self.open_overlay(Overlay::AppPicker(PickerTarget::AndroidAuto));
         }
     }
 
     fn handle_tap(&mut self, x: f32, y: f32) {
-        // 0. Top-left Wi-Fi indicator shortcut -> opens Android Wi-Fi settings
-        if self.layout.wifi_status_btn.contains(x, y) {
-            self.overlay = Overlay::None;
-            self.edit_mode = false;
-            self.eq_save_mode = false;
-            self.push_action(action_kind::OPEN_WIFI, String::new());
-            return;
-        }
-
-        // 1. Always allow Left Sidebar taps even when an overlay is open!
+        // 1. Always allow rail taps even when an overlay is open!
         let sb = self.hit_sidebar(x, y);
         if sb >= 0 {
             self.handle_sidebar_tap(sb as usize);
@@ -904,25 +808,13 @@ impl LauncherEngine {
             return;
         }
 
-        // 3. Top Header Bar controls (Clock -> 24H/12H toggle)
-        if self.layout.clock_rect.w > 0.0 && self.layout.clock_rect.contains(x, y) {
-            self.config.use_24h = !self.config.use_24h;
-            self.save_config();
-            self.show_toast(if self.config.use_24h {
-                "Clock: 24-Hour"
-            } else {
-                "Clock: 12-Hour"
-            });
-            return;
-        }
-
-        // 4. Bottom Navigation Bar controls
+        // 3. Bottom Navigation Bar controls
         if self.edit_mode && self.layout.done_edit_btn.contains(x, y) {
             self.edit_mode = false;
-            self.show_toast("Grid saved");
+            self.show_toast("บันทึกแถบปุ่มแล้ว");
             return;
         }
-        for i in 0..3 {
+        for i in 0..PAGE_COUNT {
             if self.layout.page_dots[i].contains(x, y) {
                 self.pager.snap_to(i);
                 return;
@@ -935,17 +827,16 @@ impl LauncherEngine {
             return;
         }
         if self.layout.next_page_btn.contains(x, y) {
-            if self.pager.target_page < 2 {
+            if self.pager.target_page + 1 < PAGE_COUNT {
                 self.pager.snap_to(self.pager.target_page + 1);
             }
             return;
         }
 
-        // 5. Active Page content taps
+        // 4. Active Page content taps
         match self.pager.target_page {
             0 => self.handle_page1_tap(x, y),
             1 => self.handle_page2_tap(x, y),
-            2 => self.handle_page3_tap(x, y),
             _ => {}
         }
     }
@@ -991,27 +882,15 @@ impl LauncherEngine {
             INTERNAL_SETTINGS_PKG => {
                 self.open_overlay(Overlay::Settings);
             }
-            INTERNAL_PHONE_PKG => {
-                self.push_action(action_kind::LAUNCH_PHONE, self.config.phone_package.clone());
+            INTERNAL_MAP_PKG => {
+                self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
             }
-            INTERNAL_BT_AUDIO_PKG => {
-                if !self.media.package_name.is_empty() {
-                    self.push_action(action_kind::OPEN_MEDIA_APP, self.media.package_name.clone());
-                } else {
-                    self.push_action(action_kind::OPEN_BLUETOOTH, String::new());
-                }
+            INTERNAL_SOUND_PKG => {
+                self.push_action(action_kind::LAUNCH_DSP, self.config.dsp_package.clone());
             }
-            INTERNAL_ANDROID_AUTO_PKG => {
-                if !self.config.map_package.is_empty() {
-                    self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
-                } else {
-                    self.show_toast("Select Android Auto or Map app");
-                    self.open_overlay(Overlay::AppPicker(target));
-                }
-            }
-            INTERNAL_CARPLAY_PKG | INTERNAL_DAB_PKG | INTERNAL_RADIO_PKG => {
-                self.show_toast(format!("Assign app to {} slot", label));
+            INTERNAL_RADIO_PKG | INTERNAL_USB_MUSIC_PKG => {
                 self.open_overlay(Overlay::AppPicker(target));
+                self.show_toast(format!("เลือกแอปสำหรับปุ่ม {}", label));
             }
             _ => {
                 self.push_action(action_kind::LAUNCH_PACKAGE, pkg.to_string());
@@ -1020,6 +899,16 @@ impl LauncherEngine {
     }
 
     fn handle_page1_tap(&mut self, x: f32, y: f32) {
+        if self.layout.aa_card.contains(x, y) {
+            if self.config.aa_package.is_empty() {
+                self.open_overlay(Overlay::AppPicker(PickerTarget::AndroidAuto));
+                self.show_toast("ไม่พบแอป Android Auto ในจอ เลือกแอปที่ใช้");
+            } else {
+                self.push_action(action_kind::LAUNCH_PACKAGE, self.config.aa_package.clone());
+            }
+            return;
+        }
+
         // Media controls
         if self.layout.media_prev_btn.contains(x, y) {
             self.push_action(action_kind::MEDIA_PREV, String::new());
@@ -1038,22 +927,12 @@ impl LauncherEngine {
             return;
         }
 
-        // Right Status Cards (Expanded Weather, Bluetooth, Recent Call)
-        if self.layout.info_weather_card.contains(x, y) {
-            self.show_toast("Refreshing weather...");
-            self.push_action(action_kind::REFRESH_WEATHER, String::new());
-            return;
-        }
-        if self.layout.info_bt_card.contains(x, y) {
-            self.push_action(action_kind::OPEN_BLUETOOTH, String::new());
-            return;
-        }
-        if self.layout.info_call_card.contains(x, y) || self.layout.info_call_btn.contains(x, y) {
-            self.push_action(action_kind::LAUNCH_PHONE, self.config.phone_package.clone());
+        if self.layout.info_card.contains(x, y) {
+            self.refresh_weather();
             return;
         }
 
-        // Fixed 7-Slot Home Dock
+        // Home dock
         for i in 0..MAX_HOME_SLOTS {
             if self.edit_mode
                 && self.config.home_slots[i].is_some()
@@ -1061,11 +940,7 @@ impl LauncherEngine {
             {
                 self.config.home_slots[i] = None;
                 self.save_config();
-                self.show_toast(format!(
-                    "Removed slot {} ({}/7 used)",
-                    i + 1,
-                    self.config.home_slot_count()
-                ));
+                self.show_toast(format!("ลบปุ่ม {} แล้ว", i + 1));
                 return;
             }
             if self.layout.home_slots[i].contains(x, y) {
@@ -1091,88 +966,20 @@ impl LauncherEngine {
         }
     }
 
-    fn save_custom_eq_slot(&mut self, slot: usize) {
-        self.eq_save_mode = false;
-        if slot == 1 {
-            self.config.custom_eq_1 = self.config.eq_bands;
-            self.config.custom_bass_1 = self.config.bass_boost;
-            self.config.custom_virt_1 = self.config.virtualizer;
-            self.config.eq_preset = 6;
-            self.save_config();
-            self.show_toast("Saved EQ to Custom 1");
-        } else {
-            self.config.custom_eq_2 = self.config.eq_bands;
-            self.config.custom_bass_2 = self.config.bass_boost;
-            self.config.custom_virt_2 = self.config.virtualizer;
-            self.config.eq_preset = 7;
-            self.save_config();
-            self.show_toast("Saved EQ to Custom 2");
-        }
-    }
-
     fn handle_page2_tap(&mut self, x: f32, y: f32) {
-        if self.layout.eq_launch_btn.contains(x, y) {
-            self.eq_save_mode = false;
-            self.show_toast("Launching System DSP / EQ...");
-            self.push_action(action_kind::LAUNCH_DSP, self.config.dsp_package.clone());
-            return;
-        }
-        if self.layout.eq_pick_btn.contains(x, y) {
-            self.eq_save_mode = false;
-            self.open_overlay(Overlay::AppPicker(PickerTarget::DspApp));
-            return;
-        }
-        if self.layout.eq_save_custom1_btn.contains(x, y) {
-            self.eq_save_mode = !self.eq_save_mode;
-            self.show_toast(if self.eq_save_mode {
-                "Tap Custom 1 or Custom 2 to save"
-            } else {
-                "Save cancelled"
-            });
-            return;
-        }
-        for i in 0..EQ_PRESET_COUNT {
-            if self.layout.eq_presets[i].contains(x, y) {
-                if self.eq_save_mode && i == 6 {
-                    self.save_custom_eq_slot(1);
-                    return;
-                }
-                if self.eq_save_mode && i == 7 {
-                    self.save_custom_eq_slot(2);
-                    return;
-                }
-                self.eq_save_mode = false;
-                self.config.eq_preset = i as i32;
-                if i < 6 {
-                    self.config.eq_bands = EQ_PRESET_VALUES[i];
-                    self.show_toast(format!("EQ Preset: {}", EQ_PRESET_NAMES[i]));
-                } else if i == 6 {
-                    self.config.eq_bands = self.config.custom_eq_1;
-                    self.config.bass_boost = self.config.custom_bass_1;
-                    self.config.virtualizer = self.config.custom_virt_1;
-                    self.show_toast("Loaded Custom 1");
-                } else {
-                    self.config.eq_bands = self.config.custom_eq_2;
-                    self.config.bass_boost = self.config.custom_bass_2;
-                    self.config.virtualizer = self.config.custom_virt_2;
-                    self.show_toast("Loaded Custom 2");
-                }
-                self.save_config();
-                self.emit_apply_eq();
-                return;
-            }
-        }
-    }
-
-    fn handle_page3_tap(&mut self, x: f32, y: f32) {
         if self.layout.map_launch_btn.contains(x, y) {
             self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
-            return;
+        } else if self.layout.drive_info_card.contains(x, y) {
+            self.refresh_weather();
         }
+    }
+
+    fn refresh_weather(&mut self) {
+        self.show_toast("กำลังอัปเดตอากาศ");
+        self.push_action(action_kind::REFRESH_WEATHER, String::new());
     }
 
     pub fn open_overlay(&mut self, ov: Overlay) {
-        self.eq_save_mode = false;
         self.overlay = ov;
         self.overlay_scroll.reset();
         self.update_overlay_max_scroll();
@@ -1194,8 +1001,7 @@ impl LauncherEngine {
     /// Total picker entries = installed apps + (optionally Clear Slot + Launcher Settings)
     pub fn picker_extra_count(&self) -> usize {
         match self.overlay {
-            Overlay::AppPicker(PickerTarget::HomeSlot(_))
-            | Overlay::AppPicker(PickerTarget::Page3Slot(_)) => 2, // [0]=Clear Slot, [1]=Launcher Settings
+            Overlay::AppPicker(PickerTarget::HomeSlot(_)) => 2, // [0]=Clear Slot, [1]=Launcher Settings
             _ => 0,
         }
     }
@@ -1236,7 +1042,7 @@ impl LauncherEngine {
         let sec_hdr_h = (h * 0.060).max(20.0);
         let sec_gap = (h * 0.032).max(10.0);
 
-        let mut items = Vec::with_capacity(24);
+        let mut items = Vec::with_capacity(26);
         let mut y = c.y + sec_hdr_h;
 
         // Section 1: 6 Background Theme Preview Cards (18.2% height)
@@ -1269,33 +1075,34 @@ impl LauncherEngine {
         }
         y += sw_h + sec_gap + sec_hdr_h;
 
-        // Section 2: 2x2 grid for Page 2 (DSP/EQ) & Page 3 (Navigation) Automation & Apps
+        // Section 2: 3x2 grid for driver side and the apps behind the main buttons
         let row_h = h * 0.098;
-        let half_w = (c.w - gap_x) * 0.5;
-        items.push(SettingsHitItem {
-            id: settings_id::TOGGLE_AUTO_DSP,
-            rect: Rect::new(c.x, y, half_w, row_h),
-        });
-        items.push(SettingsHitItem {
-            id: settings_id::PICK_DSP_APP,
-            rect: Rect::new(c.x + half_w + gap_x, y, half_w, row_h),
-        });
-        y += row_h + gap_y;
-
-        items.push(SettingsHitItem {
-            id: settings_id::TOGGLE_AUTO_MAP,
-            rect: Rect::new(c.x, y, half_w, row_h),
-        });
-        items.push(SettingsHitItem {
-            id: settings_id::PICK_MAP_APP,
-            rect: Rect::new(c.x + half_w + gap_x, y, half_w, row_h),
-        });
-        y += row_h + sec_gap + sec_hdr_h;
+        let third_w = (c.w - gap_x * 2.0) / 3.0;
+        let app_ids = [
+            settings_id::DRIVER_SIDE,
+            settings_id::PICK_AA_APP,
+            settings_id::PICK_MAP_APP,
+            settings_id::TOGGLE_AUTO_MAP,
+            settings_id::PICK_DSP_APP,
+            settings_id::WIFI_SETTINGS,
+        ];
+        for (idx, &id) in app_ids.iter().enumerate() {
+            items.push(SettingsHitItem {
+                id,
+                rect: Rect::new(
+                    c.x + (idx % 3) as f32 * (third_w + gap_x),
+                    y + (idx / 3) as f32 * (row_h + gap_y),
+                    third_w,
+                    row_h,
+                ),
+            });
+        }
+        y += 2.0 * row_h + gap_y + sec_gap + sec_hdr_h;
 
         // Section 3: 4x2 grid of Display, Dock & System controls
         let sys_ids = [
             settings_id::EDIT_HOME_GRID,
-            settings_id::EDIT_PAGE3_GRID,
+            settings_id::REFRESH_WEATHER,
             settings_id::TOGGLE_24H,
             settings_id::TOGGLE_CELSIUS,
             settings_id::SET_DEFAULT_LAUNCHER,
@@ -1391,43 +1198,30 @@ impl LauncherEngine {
                 if grid_idx == 0 {
                     let _ = self.config.set_home_slot(slot_idx, None);
                     self.save_config();
-                    self.show_toast(format!("Cleared Home slot {}", slot_idx + 1));
+                    self.show_toast(format!("ล้างปุ่ม {} แล้ว", slot_idx + 1));
                 } else if grid_idx == 1 {
                     let _ = self.config.set_home_slot(
                         slot_idx,
-                        Some(AppSlot::new(INTERNAL_SETTINGS_PKG, "Settings")),
+                        Some(AppSlot::new(INTERNAL_SETTINGS_PKG, "ตั้งค่า")),
                     );
                     self.save_config();
-                    self.show_toast(format!("Added Settings to slot {}", slot_idx + 1));
+                    self.show_toast(format!("ใส่ตั้งค่าที่ปุ่ม {} แล้ว", slot_idx + 1));
                 } else if let Some(app) = self.installed_apps.get(grid_idx - extra).cloned() {
                     let _ = self.config.set_home_slot(
                         slot_idx,
                         Some(AppSlot::new(app.package_name, app.label.clone())),
                     );
                     self.save_config();
-                    self.show_toast(format!("Added {} to slot {}/7", app.label, slot_idx + 1));
+                    self.show_toast(format!("ใส่ {} ที่ปุ่ม {} แล้ว", app.label, slot_idx + 1));
                 }
                 self.overlay = Overlay::None;
             }
-            PickerTarget::Page3Slot(slot_idx) => {
-                if grid_idx == 0 {
-                    let _ = self.config.set_page3_slot(slot_idx, None);
+            PickerTarget::AndroidAuto => {
+                if let Some(app) = self.installed_apps.get(grid_idx).cloned() {
+                    self.config.aa_package = app.package_name;
+                    self.config.aa_label = app.label.clone();
                     self.save_config();
-                    self.show_toast(format!("Cleared Page 3 slot {}", slot_idx + 1));
-                } else if grid_idx == 1 {
-                    let _ = self.config.set_page3_slot(
-                        slot_idx,
-                        Some(AppSlot::new(INTERNAL_SETTINGS_PKG, "Settings")),
-                    );
-                    self.save_config();
-                    self.show_toast(format!("Added Settings to slot {}", slot_idx + 1));
-                } else if let Some(app) = self.installed_apps.get(grid_idx - extra).cloned() {
-                    let _ = self.config.set_page3_slot(
-                        slot_idx,
-                        Some(AppSlot::new(app.package_name, app.label.clone())),
-                    );
-                    self.save_config();
-                    self.show_toast(format!("Added {} to Page 3 slot {}/7", app.label, slot_idx + 1));
+                    self.show_toast(format!("ปุ่ม Android Auto จะเปิด {}", app.label));
                 }
                 self.overlay = Overlay::None;
             }
@@ -1436,7 +1230,7 @@ impl LauncherEngine {
                     self.config.dsp_package = app.package_name;
                     self.config.dsp_label = app.label.clone();
                     self.save_config();
-                    self.show_toast(format!("Page 2 DSP/EQ set to {}", app.label));
+                    self.show_toast(format!("ปุ่มเสียงของจอจะเปิด {}", app.label));
                 }
                 self.overlay = Overlay::None;
             }
@@ -1445,7 +1239,7 @@ impl LauncherEngine {
                     self.config.map_package = app.package_name;
                     self.config.map_label = app.label.clone();
                     self.save_config();
-                    self.show_toast(format!("Page 3 Map App set to {}", app.label));
+                    self.show_toast(format!("ปุ่มแผนที่จะเปิด {}", app.label));
                 }
                 self.overlay = Overlay::None;
             }
@@ -1458,31 +1252,31 @@ impl LauncherEngine {
                 self.config.bg_mode = BgMode::PureBlack;
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background: Pure Black");
+                self.show_toast("พื้นหลัง: ดำสนิท");
             }
             settings_id::BG_MIDNIGHT => {
                 self.config.bg_mode = BgMode::MidnightBlue;
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background: Midnight Blue");
+                self.show_toast("พื้นหลัง: น้ำเงินเข้ม");
             }
             settings_id::BG_CARBON => {
                 self.config.bg_mode = BgMode::CarbonFiber;
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background: Carbon Fiber");
+                self.show_toast("พื้นหลัง: คาร์บอน");
             }
             settings_id::BG_CRIMSON => {
                 self.config.bg_mode = BgMode::CrimsonSport;
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background: Crimson Sport");
+                self.show_toast("พื้นหลัง: แดงสปอร์ต");
             }
             settings_id::BG_EMERALD => {
                 self.config.bg_mode = BgMode::EmeraldNight;
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background: Emerald Night");
+                self.show_toast("พื้นหลัง: เขียวมรกต");
             }
             settings_id::BG_GALLERY => {
                 self.push_action(action_kind::PICK_GALLERY_IMAGE, String::new());
@@ -1498,11 +1292,24 @@ impl LauncherEngine {
                 };
                 self.save_config();
                 self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("Background color updated");
+                self.show_toast("เปลี่ยนสีพื้นหลังแล้ว");
             }
-            settings_id::TOGGLE_AUTO_DSP => {
-                self.config.auto_launch_dsp = !self.config.auto_launch_dsp;
+            settings_id::DRIVER_SIDE => {
+                self.config.driver_right = !self.config.driver_right;
                 self.save_config();
+                self.relayout();
+                self.show_toast(if self.config.driver_right {
+                    "ย้ายปุ่มไปฝั่งขวาแล้ว"
+                } else {
+                    "ย้ายปุ่มไปฝั่งซ้ายแล้ว"
+                });
+            }
+            settings_id::PICK_AA_APP => {
+                self.open_overlay(Overlay::AppPicker(PickerTarget::AndroidAuto));
+            }
+            settings_id::WIFI_SETTINGS => {
+                self.overlay = Overlay::None;
+                self.push_action(action_kind::OPEN_WIFI, String::new());
             }
             settings_id::PICK_DSP_APP => {
                 self.open_overlay(Overlay::AppPicker(PickerTarget::DspApp));
@@ -1518,12 +1325,11 @@ impl LauncherEngine {
                 self.overlay = Overlay::None;
                 self.pager.snap_to(0);
                 self.edit_mode = true;
-                self.show_toast("Edit Home Grid (Max 7 slots)");
+                self.show_toast("แก้ไขแถบปุ่ม: แตะ X เพื่อลบ แตะปุ่มเพื่อเปลี่ยนแอป");
             }
-            settings_id::EDIT_PAGE3_GRID => {
+            settings_id::REFRESH_WEATHER => {
                 self.overlay = Overlay::None;
-                self.show_toast("Refreshing weather...");
-                self.push_action(action_kind::REFRESH_WEATHER, String::new());
+                self.refresh_weather();
             }
             settings_id::TOGGLE_24H => {
                 self.config.use_24h = !self.config.use_24h;
@@ -1547,65 +1353,11 @@ impl LauncherEngine {
             }
             settings_id::RESET_GRIDS => {
                 self.config.home_slots = build_default_home_slots(&self.installed_apps);
-                self.config.page3_slots =
-                    build_default_page3_slots(&self.installed_apps, &self.config.map_package);
                 self.save_config();
-                self.show_toast("Default 7-slot grids restored");
+                self.show_toast("คืนแถบปุ่มเริ่มต้นแล้ว");
             }
             _ => {}
         }
-    }
-
-    fn update_eq_band_from_y(&mut self, band: usize, y: f32) {
-        let r = self.layout.eq_sliders[band];
-        let top = r.y + r.h * 0.10;
-        let bot = r.bottom() - r.h * 0.115;
-        let span = (bot - top).max(1.0);
-        let norm = (1.0 - ((y - top) / span)).clamp(0.0, 1.0);
-        let val = ((norm * 200.0) - 100.0).round() as i32;
-        if self.config.eq_bands[band] != val {
-            self.config.eq_bands[band] = val;
-            self.config.eq_preset = 8; // Unsaved Custom
-            self.emit_apply_eq();
-        }
-    }
-
-    fn update_bass_from_x(&mut self, x: f32) {
-        let r = self.layout.eq_bass_slider;
-        let pad = r.h * 0.18;
-        let left = r.x + pad;
-        let right = r.right() - pad;
-        let norm = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
-        let val = (norm * 100.0).round() as i32;
-        if self.config.bass_boost != val {
-            self.config.bass_boost = val;
-            self.emit_apply_eq();
-        }
-    }
-
-    fn update_virt_from_x(&mut self, x: f32) {
-        let r = self.layout.eq_virt_slider;
-        let pad = r.h * 0.18;
-        let left = r.x + pad;
-        let right = r.right() - pad;
-        let norm = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
-        let val = (norm * 100.0).round() as i32;
-        if self.config.virtualizer != val {
-            self.config.virtualizer = val;
-            self.emit_apply_eq();
-        }
-    }
-
-    fn emit_apply_eq(&mut self) {
-        let mut arg = String::with_capacity(64);
-        for i in 0..EQ_BAND_COUNT {
-            arg.push_str(&self.config.eq_bands[i].to_string());
-            arg.push(',');
-        }
-        arg.push_str(&self.config.bass_boost.to_string());
-        arg.push(',');
-        arg.push_str(&self.config.virtualizer.to_string());
-        self.push_action(action_kind::APPLY_EQ, arg);
     }
 
     pub fn update_bluetooth(

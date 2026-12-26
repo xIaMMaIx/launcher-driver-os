@@ -16,12 +16,6 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- Recent call card (optional, degrades gracefully to Quick Dial) -->
-    <uses-permission android:name="android.permission.READ_CALL_LOG" />
-
-    <!-- System EQ / AudioEffect control -->
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-
     <!-- Package discovery for Android 11+ (API 30+) Home Launcher -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 

@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "android")]
 use crate::config::BgMode;
-use crate::config::{MAX_HOME_SLOTS, MAX_PAGE3_SLOTS};
+use crate::config::MAX_HOME_SLOTS;
 use crate::dsp_matcher::InstalledApp;
 use crate::jni_sys::*;
 use crate::layout::Rect;
@@ -228,6 +228,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateBlue
     device_name: jstring,
     battery_pct: jint,
     signal_bars: jint,
+    phone_connected: jboolean,
 ) {
     let name = jstring_to_string(env, device_name);
     with_engine(|e| {
@@ -238,6 +239,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateBlue
             battery_pct,
             signal_bars,
         );
+        e.update_phone_connected(phone_connected != JNI_FALSE);
     });
 }
 
@@ -251,25 +253,6 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateWifi
 ) {
     with_engine(|e| {
         e.update_wifi(enabled != JNI_FALSE, connected != JNI_FALSE, level);
-    });
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateLastCall(
-    env: *mut JNIEnv,
-    _class: jclass,
-    number: jstring,
-    date_str: jstring,
-    call_type: jint,
-) {
-    let num = jstring_to_string(env, number);
-    let dt = jstring_to_string(env, date_str);
-    with_engine(|e| {
-        if !num.is_empty() {
-            e.last_call.number = num;
-            e.last_call.date_str = dt;
-            e.last_call.call_type = call_type;
-        }
     });
 }
 
@@ -375,86 +358,36 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ) -> jint {
     let buf = with_engine(|e| {
         let l = &e.layout;
-        let mut v = Vec::with_capacity(456);
-        push_rect(&mut v, l.sidebar);
-        for i in 0..8 {
-            if i < l.sidebar_items.len() {
-                push_rect(&mut v, l.sidebar_items[i]);
-            } else {
-                push_rect(&mut v, Rect::default());
-            }
-        }
-        push_rect(&mut v, l.top_bar);
-        push_rect(&mut v, l.brand_rect);
-        push_rect(&mut v, l.clock_rect);
-        push_rect(&mut v, l.top_menu_btn);
-        push_rect(&mut v, l.page_viewport);
-        push_rect(&mut v, l.bottom_bar);
-        for r in l.page_dots {
-            push_rect(&mut v, r);
-        }
-        push_rect(&mut v, l.done_edit_btn);
-        push_rect(&mut v, l.prev_page_btn);
-        push_rect(&mut v, l.page_counter_rect);
-        push_rect(&mut v, l.next_page_btn);
-        push_rect(&mut v, l.media_card);
-        push_rect(&mut v, l.album_art);
-        push_rect(&mut v, l.media_progress);
-        push_rect(&mut v, l.media_prev_btn);
-        push_rect(&mut v, l.media_play_btn);
-        push_rect(&mut v, l.media_next_btn);
-        push_rect(&mut v, l.info_date_card);
-        push_rect(&mut v, l.info_weather_card);
-        push_rect(&mut v, l.info_bt_card);
-        push_rect(&mut v, l.info_call_card);
-        push_rect(&mut v, l.info_call_btn);
-        push_rect(&mut v, l.home_dock_bg);
-        for r in l.home_slots {
-            push_rect(&mut v, r);
-        }
-        for r in l.home_slot_delete {
-            push_rect(&mut v, r);
-        }
-        push_rect(&mut v, l.eq_header_card);
-        push_rect(&mut v, l.eq_launch_btn);
-        push_rect(&mut v, l.eq_auto_toggle);
-        push_rect(&mut v, l.eq_pick_btn);
-        push_rect(&mut v, l.eq_panel_card);
-        for i in 0..6 {
-            push_rect(&mut v, l.eq_presets[i]);
-        }
-        for i in 0..5 {
-            push_rect(&mut v, l.eq_sliders[i]);
-        }
-        push_rect(&mut v, l.eq_bass_slider);
-        push_rect(&mut v, l.eq_virt_slider);
-        push_rect(&mut v, l.map_hero_card);
-        push_rect(&mut v, l.map_speedo_area);
-        push_rect(&mut v, l.map_launch_btn);
-        push_rect(&mut v, l.map_pick_btn);
-        push_rect(&mut v, l.map_auto_toggle);
-        push_rect(&mut v, l.page3_dock_bg);
-        for r in l.page3_slots {
-            push_rect(&mut v, r);
-        }
-        for r in l.page3_slot_delete {
-            push_rect(&mut v, r);
-        }
-        push_rect(&mut v, l.modal_panel);
-        push_rect(&mut v, l.modal_close_btn);
-        push_rect(&mut v, l.modal_content);
-        push_rect(&mut v, l.info_bt_call_btn);
-        // Contiguous 13-band EQ rects appended at [360..452] so existing [0..360] offsets stay unchanged:
-        // [360..412] eq_sliders[0..13], [412..444] eq_presets[0..8], [444..448] save_c1, [448..452] save_c2
-        for r in l.eq_sliders {
-            push_rect(&mut v, r);
-        }
-        for r in l.eq_presets {
-            push_rect(&mut v, r);
-        }
-        push_rect(&mut v, l.eq_save_custom1_btn);
-        push_rect(&mut v, l.eq_save_custom2_btn);
-        push_rect(&mut v, l.wifi_status_btn);
+        // Order is mirrored by the R_* constants in LauncherView.java
+        let mut v = Vec::with_capacity(168);
+        push_rect(&mut v, l.sidebar); // 0
+        l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..24
+        push_rect(&mut v, l.page_viewport); // 24
+        push_rect(&mut v, l.bottom_bar); // 28
+        l.page_dots.iter().for_each(|r| push_rect(&mut v, *r)); // 32..40
+        push_rect(&mut v, l.done_edit_btn); // 40
+        push_rect(&mut v, l.prev_page_btn); // 44
+        push_rect(&mut v, l.page_counter_rect); // 48
+        push_rect(&mut v, l.next_page_btn); // 52
+        push_rect(&mut v, l.aa_card); // 56
+        push_rect(&mut v, l.media_card); // 60
+        push_rect(&mut v, l.album_art); // 64
+        push_rect(&mut v, l.media_progress); // 68
+        push_rect(&mut v, l.media_prev_btn); // 72
+        push_rect(&mut v, l.media_play_btn); // 76
+        push_rect(&mut v, l.media_next_btn); // 80
+        push_rect(&mut v, l.info_card); // 84
+        push_rect(&mut v, l.speed_card); // 88
+        push_rect(&mut v, l.home_dock_bg); // 92
+        l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 96..116
+        l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 116..136
+        push_rect(&mut v, l.speedo_card); // 136
+        push_rect(&mut v, l.drive_info_card); // 140
+        push_rect(&mut v, l.heading_card); // 144
+        push_rect(&mut v, l.map_launch_btn); // 148
+        push_rect(&mut v, l.modal_panel); // 152
+        push_rect(&mut v, l.modal_close_btn); // 156
+        push_rect(&mut v, l.modal_content); // 160..164
         v
     });
     write_float_array(env, out_arr, &buf)
@@ -462,7 +395,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 
 /// Fill pre-allocated Java float[] and int[] with frame snapshot (zero allocations per frame!).
 /// out_floats (16):
-///   [0] scroll_x (0.0..2.0)
+///   [0] scroll_x (0.0..1.0)
 ///   [1] overlay_scroll_y
 ///   [2] media_progress (0.0..1.0)
 ///   [3] gps_speed_kmh
@@ -470,12 +403,12 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [5] toast_timer
 ///   [6] volume_osd_timer
 ///   [7] app_grid_cell_height
-/// out_ints (24):
-///   [0] target_page (0..2)
-///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=PickerPage3, 5=PickerDsp, 6=PickerMap)
+/// out_ints (36):
+///   [0] target_page (0..1)
+///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=PickerAndroidAuto, 5=PickerDsp, 6=PickerMap)
 ///   [2] picker_slot_index (-1 if N/A)
 ///   [3] edit_mode (0/1)
-///   [4] pressed_sidebar (-1..7)
+///   [4] pressed_sidebar (-1..4)
 ///   [5] bg_mode (0..6)
 ///   [6] bg_solid_color (ARGB)
 ///   [7] media_is_playing (0/1)
@@ -484,21 +417,21 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [10] bt_enabled (0/1)
 ///   [11] bt_connected (0/1)
 ///   [12] bt_battery_pct (-1..100)
-///   [13] call_type
+///   [13] phone_connected (0/1)
 ///   [14] gps_has_fix (0/1)
-///   [15] auto_launch_dsp (0/1)
+///   [15] driver_right (0/1)
 ///   [16] auto_launch_map (0/1)
 ///   [17] use_24h (0/1)
 ///   [18] use_celsius (0/1)
 ///   [19] volume_pct (0..100)
-///   [20] eq_preset (0..6)
-///   [21] eq_band0..[25] eq_band4
-///   [26] bass_boost (0..100)
-///   [27] virtualizer (0..100)
+///   [20] layout_rev (changes when nativeGetLayoutRects must be read again)
+///   [21] weather is_day, [22] wind_kmh, [23] humidity_pct, [24] feels_like, [25] wmo_code, [26] has_data
+///   [27] wifi_level (-1..4)
 ///   [28] app_grid_cols
 ///   [29] picker_extra_count
-///   [30] home_slot_count (0..7)
-///   [31] page3_slot_count (0..7)
+///   [30] home_slot_count (0..5)
+///   [31] bt_signal_bars (-1..4)
+///   [32] screen_off, [33] media_seeking, [34] media position (s), [35] media duration (s)
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameState(
     env: *mut JNIEnv,
@@ -522,7 +455,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             Overlay::Settings => (1, -1),
             Overlay::AppDrawer => (2, -1),
             Overlay::AppPicker(PickerTarget::HomeSlot(s)) => (3, s as i32),
-            Overlay::AppPicker(PickerTarget::Page3Slot(s)) => (4, s as i32),
+            Overlay::AppPicker(PickerTarget::AndroidAuto) => (4, -1),
             Overlay::AppPicker(PickerTarget::DspApp) => (5, -1),
             Overlay::AppPicker(PickerTarget::MapApp) => (6, -1),
         };
@@ -548,53 +481,29 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             if e.bluetooth.enabled { 1 } else { 0 },
             if e.bluetooth.connected { 1 } else { 0 },
             e.bluetooth.battery_pct,
-            e.last_call.call_type,
+            if e.phone_connected { 1 } else { 0 },
             if e.gps.has_fix { 1 } else { 0 },
-            if e.config.auto_launch_dsp { 1 } else { 0 },
+            if e.config.driver_right { 1 } else { 0 },
             if e.config.auto_launch_map { 1 } else { 0 },
             if e.config.use_24h { 1 } else { 0 },
             if e.config.use_celsius { 1 } else { 0 },
             e.volume_pct,
-            e.config.eq_preset,
-            e.config.eq_bands[0],
-            e.config.eq_bands[1],
-            e.config.eq_bands[2],
-            e.config.eq_bands[3],
-            e.config.eq_bands[4],
-            e.config.bass_boost,
-            e.config.virtualizer,
-            e.app_grid_cols() as i32,
-            e.picker_extra_count() as i32,
-            e.config.home_slot_count() as i32,
-            e.config.page3_slot_count() as i32,
-            if e.screen_off { 1 } else { 0 },
-            if e.is_media_seeking() { 1 } else { 0 },
-            pos_sec,
-            dur_sec,
-            // Contiguous 13-band EQ gains [36..49] (-100..+100)
-            e.config.eq_bands[0],
-            e.config.eq_bands[1],
-            e.config.eq_bands[2],
-            e.config.eq_bands[3],
-            e.config.eq_bands[4],
-            e.config.eq_bands[5],
-            e.config.eq_bands[6],
-            e.config.eq_bands[7],
-            e.config.eq_bands[8],
-            e.config.eq_bands[9],
-            e.config.eq_bands[10],
-            e.config.eq_bands[11],
-            e.config.eq_bands[12],
-            if e.eq_save_mode { 1 } else { 0 },
-            e.bluetooth.signal_bars,
-            e.wifi.level,
-            // Extended real-time weather telemetry [52..58]
+            e.layout_rev,
             if e.weather.is_day { 1 } else { 0 },
             e.weather.wind_kmh,
             e.weather.humidity_pct,
             e.display_feels_like(),
             e.weather.wmo_code,
             if e.weather.has_data { 1 } else { 0 },
+            e.wifi.level,
+            e.app_grid_cols() as i32,
+            e.picker_extra_count() as i32,
+            e.config.home_slot_count() as i32,
+            e.bluetooth.signal_bars,
+            if e.screen_off { 1 } else { 0 },
+            if e.is_media_seeking() { 1 } else { 0 },
+            pos_sec,
+            dur_sec,
         ];
         (f, i)
     });
@@ -626,23 +535,21 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetSetting
 
 /// Returns dynamic text snapshot separated by '\n' so Java never makes 20 separate JNI string calls.
 /// Lines:
-///   0: brand_title
+///   0: aa_package
 ///   1: media_title
 ///   2: media_artist
 ///   3: media_album
 ///   4: weather_location
 ///   5: bt_device_name
-///   6: call_number
-///   7: call_date
+///   6: aa_label
+///   7: bg_image_path
 ///   8: dsp_package
 ///   9: dsp_label
 ///  10: map_package
 ///  11: map_label
 ///  12: gps_coords
 ///  13: toast_msg
-///  14: bg_image_path
-///  15..22: home_slots[0..7] ("pkg\tlabel" or "")
-///  22..29: page3_slots[0..7] ("pkg\tlabel" or "")
+///  14..19: home_slots[0..5] ("pkg\tlabel" or "")
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStringsSnapshot(
     env: *mut JNIEnv,
@@ -655,19 +562,19 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStrings
             out.push_str(&clean(val));
             out.push('\n');
         };
-        push(&mut out, &e.config.brand_title);
+        push(&mut out, &e.config.aa_package);
         push(&mut out, &e.media.title);
         push(&mut out, &e.media.artist);
         push(&mut out, &e.media.album);
         push(&mut out, &e.weather.location);
         push(&mut out, &e.bluetooth.device_name);
-        push(&mut out, &e.last_call.number);
-        push(&mut out, &e.last_call.date_str);
+        push(&mut out, &e.config.aa_label);
+        push(&mut out, &e.config.bg_image_path);
         push(&mut out, &e.config.dsp_package);
         push(
             &mut out,
             if e.config.dsp_label.is_empty() {
-                "Android System EQ / DSP"
+                "ของระบบ"
             } else {
                 &e.config.dsp_label
             },
@@ -676,25 +583,16 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStrings
         push(
             &mut out,
             if e.config.map_label.is_empty() {
-                "Select Map / Navigation App"
+                "ยังไม่ได้เลือก"
             } else {
                 &e.config.map_label
             },
         );
         push(&mut out, &e.gps.coords_str);
         push(&mut out, &e.toast_msg);
-        push(&mut out, &e.config.bg_image_path);
 
         for i in 0..MAX_HOME_SLOTS {
             if let Some(slot) = &e.config.home_slots[i] {
-                out.push_str(&clean(&slot.package_name));
-                out.push('\t');
-                out.push_str(&clean(&slot.label));
-            }
-            out.push('\n');
-        }
-        for i in 0..MAX_PAGE3_SLOTS {
-            if let Some(slot) = &e.config.page3_slots[i] {
                 out.push_str(&clean(&slot.package_name));
                 out.push('\t');
                 out.push_str(&clean(&slot.label));
@@ -758,16 +656,219 @@ mod tests {
     use crate::config::{AppSlot, BgMode, LauncherConfig, MAX_HOME_SLOTS};
     use crate::dsp_matcher::{detect_best_dsp_app, detect_best_map_app, InstalledApp};
 
+    const SCREENS: [(f32, f32, f32); 7] = [
+        (1024.0, 600.0, 1.0),
+        (1280.0, 720.0, 1.5),
+        (1575.0, 836.0, 2.0),
+        (1920.0, 720.0, 1.5),
+        (1920.0, 1080.0, 2.0),
+        (2000.0, 1200.0, 2.0),
+        (2400.0, 1080.0, 2.5),
+    ];
+
+    fn tap(engine: &mut LauncherEngine, r: Rect) {
+        engine.on_touch(0, r.cx(), r.cy(), 10_000);
+        engine.on_touch(2, r.cx(), r.cy(), 10_040);
+    }
+
+    fn tap_setting(engine: &mut LauncherEngine, id: i32) {
+        let (items, _) = engine.compute_settings_layout();
+        let mut r = items.iter().find(|i| i.id == id).expect("setting not in layout").rect;
+        r.y -= engine.overlay_scroll.scroll_y;
+        tap(engine, r);
+    }
+
+    fn app(pkg: &str, label: &str) -> InstalledApp {
+        InstalledApp {
+            package_name: pkg.into(),
+            label: label.into(),
+            is_system: false,
+        }
+    }
+
+    #[test]
+    fn test_controls_sit_on_driver_side_and_never_overlap() {
+        for (w, h, d) in SCREENS {
+            for driver_right in [true, false] {
+                for phone_connected in [true, false] {
+                    let l = layout::Layout::compute(
+                        w,
+                        h,
+                        d,
+                        layout::LayoutOptions { driver_right, phone_connected },
+                    );
+                    let ctx = format!("{w}x{h} right={driver_right} phone={phone_connected}");
+                    let page1 = [l.aa_card, l.media_card, l.info_card, l.speed_card, l.home_dock_bg];
+                    let page2 = [l.speedo_card, l.drive_info_card, l.heading_card, l.map_launch_btn];
+                    let media = [
+                        l.album_art, l.media_progress, l.media_prev_btn, l.media_play_btn, l.media_next_btn,
+                    ];
+                    for group in [&page1[..], &page2[..], &media[..]] {
+                        for (i, a) in group.iter().enumerate() {
+                            assert!(a.w > 0.0 && a.h > 0.0, "{ctx}: empty rect {i}");
+                            for b in &group[i + 1..] {
+                                let apart = a.right() <= b.x + 0.5
+                                    || b.right() <= a.x + 0.5
+                                    || a.bottom() <= b.y + 0.5
+                                    || b.bottom() <= a.y + 0.5;
+                                assert!(apart, "{ctx}: {a:?} overlaps {b:?}");
+                            }
+                        }
+                    }
+                    for r in page1.iter().chain(&page2) {
+                        let v = l.page_viewport;
+                        assert!(r.x >= v.x - 0.5 && r.right() <= v.right() + 0.5, "{ctx}: {r:?}");
+                        assert!(r.y >= v.y - 0.5 && r.bottom() <= v.bottom() + 0.5, "{ctx}: {r:?}");
+                    }
+                    for r in media {
+                        let c = l.media_card;
+                        assert!(r.x >= c.x && r.right() <= c.right(), "{ctx}: {r:?} outside media card");
+                        assert!(r.y >= c.y && r.bottom() <= c.bottom(), "{ctx}: {r:?} outside media card");
+                    }
+                    // Controls are nearer to the driver than the read-only cards
+                    let nearer = |a: Rect, b: Rect| if driver_right { a.x > b.x } else { a.x < b.x };
+                    assert!(nearer(l.sidebar, l.page_viewport), "{ctx}: rail");
+                    assert!(nearer(l.aa_card, l.info_card), "{ctx}: android auto");
+                    assert!(nearer(l.media_card, l.speed_card), "{ctx}: media");
+                    assert!(nearer(l.map_launch_btn, l.speedo_card), "{ctx}: map button");
+                    assert!(nearer(l.next_page_btn, l.page_dots[0]), "{ctx}: page arrows");
+                    // The dock never mirrors
+                    assert!(l.home_slots[0].x < l.home_slots[4].x, "{ctx}: dock order");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_phone_connection_grows_android_auto_in_place() {
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 720.0, 1.5);
+        let (before, rev) = (engine.layout.aa_card, engine.layout_rev);
+
+        engine.update_phone_connected(true);
+        let after = engine.layout.aa_card;
+        assert!(after.h > before.h * 1.4);
+        assert_eq!((after.x, after.y, after.w), (before.x, before.y, before.w));
+        assert_ne!(engine.layout_rev, rev);
+
+        let rev = engine.layout_rev;
+        engine.update_phone_connected(true);
+        assert_eq!(engine.layout_rev, rev, "no change must not trigger a relayout");
+    }
+
+    #[test]
+    fn test_android_auto_opens_receiver_or_asks() {
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 720.0, 1.5);
+        // The phone-side Google app and the map app must never be opened instead
+        engine.set_installed_apps(vec![
+            app("com.google.android.projection.gearhead", "Android Auto"),
+            app("com.google.android.apps.maps", "Maps"),
+        ]);
+        while engine.pop_action().is_some() {}
+        let card = engine.layout.aa_card;
+        tap(&mut engine, card);
+        assert!(engine.pop_action().is_none());
+        assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::AndroidAuto));
+
+        engine.overlay = Overlay::None;
+        engine.set_installed_apps(vec![app("com.zjinnova.zlink", "ZLINK5"), app("com.waze", "Waze")]);
+        tap(&mut engine, card);
+        let act = engine.pop_action().unwrap();
+        assert_eq!(act.kind, state::action_kind::LAUNCH_PACKAGE);
+        assert_eq!(act.arg, "com.zjinnova.zlink");
+    }
+
+    #[test]
+    fn test_dock_buttons_and_page2_map() {
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 720.0, 1.5);
+        engine.set_installed_apps(vec![
+            app("com.syu.radio", "Radio"),
+            app("com.spotify.music", "Spotify"),
+            app("com.syu.eq", "EQ"),
+            app("com.waze", "Waze"),
+        ]);
+        while engine.pop_action().is_some() {}
+        let labels: Vec<&str> =
+            engine.config.home_slots.iter().map(|s| s.as_ref().unwrap().label.as_str()).collect();
+        assert_eq!(labels, ["วิทยุ", "เพลง USB", "แผนที่", "เสียงของจอ", "ตั้งค่า"]);
+
+        let slots = engine.layout.home_slots;
+        tap(&mut engine, slots[0]);
+        assert_eq!(engine.pop_action().unwrap().arg, "com.syu.radio");
+        // Spotify is not the USB player, so the button asks which app to use
+        tap(&mut engine, slots[1]);
+        assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::HomeSlot(1)));
+        engine.overlay = Overlay::None;
+        tap(&mut engine, slots[2]);
+        let act = engine.pop_action().unwrap();
+        assert_eq!((act.kind, act.arg.as_str()), (state::action_kind::LAUNCH_MAP, "com.waze"));
+        tap(&mut engine, slots[3]);
+        let act = engine.pop_action().unwrap();
+        assert_eq!((act.kind, act.arg.as_str()), (state::action_kind::LAUNCH_DSP, "com.syu.eq"));
+        tap(&mut engine, slots[4]);
+        assert_eq!(engine.overlay, Overlay::Settings);
+        engine.overlay = Overlay::None;
+
+        // Page 2 is the last page and never opens anything by itself with default settings
+        engine.pager.snap_to(2);
+        assert_eq!(engine.pager.target_page, 1);
+        for _ in 0..100 {
+            engine.tick(0.02, 1000);
+        }
+        assert!(engine.pager.is_settled());
+        assert!(engine.pop_action().is_none());
+        let btn = engine.layout.map_launch_btn;
+        tap(&mut engine, btn);
+        assert_eq!(engine.pop_action().unwrap().kind, state::action_kind::LAUNCH_MAP);
+    }
+
+    #[test]
+    fn test_driver_side_setting_moves_controls_and_persists() {
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 720.0, 1.5);
+        assert!(engine.layout.sidebar.x > 1000.0);
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::DRIVER_SIDE);
+        assert_eq!(engine.layout.sidebar.x, 0.0);
+        assert_eq!(engine.overlay, Overlay::Settings, "Settings stays open so the change is visible");
+        assert!(!LauncherConfig::deserialize(&engine.config.serialize()).driver_right);
+        tap_setting(&mut engine, state::settings_id::DRIVER_SIDE);
+        assert!(engine.layout.sidebar.x > 1000.0);
+        assert!(LauncherConfig::deserialize(&engine.config.serialize()).driver_right);
+    }
+
+    #[test]
+    fn test_old_7_slot_config_migrates_once() {
+        let old = "initialized=1\nbg_mode=1\nuse_24h=0\neq_bands=1,2,3\nauto_launch_dsp=1\n\
+                   home_0=internal://carplay||Apple CarPlay\nhome_6=internal://settings||Settings\n";
+        let mut engine = LauncherEngine::new(String::new());
+        engine.config = LauncherConfig::deserialize(old);
+        assert!(engine.config.driver_right);
+        engine.set_installed_apps(vec![]);
+        assert_eq!(engine.config.home_slots[4].as_ref().unwrap().label, "ตั้งค่า");
+        assert_eq!(engine.config.bg_mode, BgMode::MidnightBlue, "other settings survive");
+        assert!(!engine.config.use_24h);
+
+        // The user's own dock is left alone from then on
+        engine.config.home_slots[0] = Some(AppSlot::new("com.my.app", "Mine"));
+        engine.config = LauncherConfig::deserialize(&engine.config.serialize());
+        engine.set_installed_apps(vec![]);
+        assert_eq!(engine.config.home_slots[0].as_ref().unwrap().package_name, "com.my.app");
+    }
+
     #[test]
     fn test_first_launch_default_is_pure_black() {
         let cfg = LauncherConfig::default();
         assert_eq!(cfg.bg_mode, BgMode::PureBlack);
         assert_eq!(cfg.bg_solid_color, 0xFF000000);
-        assert!(cfg.auto_launch_dsp);
+        assert!(cfg.driver_right, "Thailand drives on the left, wheel on the right");
+        assert!(!cfg.auto_launch_map);
     }
 
     #[test]
-    fn test_strict_7_slot_grid_limit() {
+    fn test_dock_slot_limit() {
         let mut cfg = LauncherConfig::default();
         for i in 0..MAX_HOME_SLOTS {
             let res = cfg.add_to_first_empty_home_slot(AppSlot::new(
@@ -776,17 +877,17 @@ mod tests {
             ));
             assert_eq!(res, Ok(i));
         }
-        assert_eq!(cfg.home_slot_count(), 7);
-        // 8th app MUST be rejected!
+        assert_eq!(cfg.home_slot_count(), MAX_HOME_SLOTS);
+        // One app too many MUST be rejected!
         let overflow = cfg.add_to_first_empty_home_slot(AppSlot::new("com.test.overflow", "Overflow"));
         assert!(overflow.is_err());
 
         // Removing slot 2 opens exactly 1 slot and allows adding 1 app back into slot 2
         cfg.set_home_slot(2, None).unwrap();
-        assert_eq!(cfg.home_slot_count(), 6);
+        assert_eq!(cfg.home_slot_count(), MAX_HOME_SLOTS - 1);
         let added = cfg.add_to_first_empty_home_slot(AppSlot::new("com.test.new", "New App"));
         assert_eq!(added, Ok(2));
-        assert_eq!(cfg.home_slot_count(), 7);
+        assert_eq!(cfg.home_slot_count(), MAX_HOME_SLOTS);
     }
 
     #[test]
@@ -854,179 +955,7 @@ mod tests {
     }
 
     #[test]
-    fn test_page_swipe_spring_and_auto_dsp() {
-        let mut engine = LauncherEngine::new(String::new());
-        engine.resize(1280.0, 720.0, 1.5);
-        engine.pager.snap_to(1);
-        for _ in 0..40 {
-            engine.tick(0.016, 1000);
-        }
-        assert!(engine.pager.is_settled());
-        assert_eq!(engine.pager.target_page, 1);
-
-        // Drain initial REBUILD_BG action
-        while engine.pop_action().is_some() {}
-
-        // After 0.45s settle on Page 2, auto-launch DSP action should fire exactly once
-        for _ in 0..30 {
-            engine.tick(0.02, 2000);
-        }
-        let act = engine.pop_action().expect("Expected auto-launch DSP action");
-        assert_eq!(act.kind, state::action_kind::LAUNCH_DSP);
-
-        // Should NOT fire a second time while staying on Page 2
-        for _ in 0..30 {
-            engine.tick(0.02, 3000);
-        }
-        assert!(engine.pop_action().is_none());
-    }
-
-    #[test]
-    fn test_pioneer_reference_layout_proportions() {
-        // Exact inner LCD viewport (1575x836)
-        let w = 1575.0_f32;
-        let h = 836.0_f32;
-        let l = layout::Layout::compute(w, h, 2.0);
-
-        // 1. Left rail has 5 capacitive buttons (top-left Exit icon removed):
-        //    [0] Mic, [1] Page Switch, [2] App Grid, [3] Vol+, [4] Vol-
-        assert_eq!(layout::SIDEBAR_COUNT, 5);
-        assert_eq!(l.sidebar_items.len(), 5);
-        assert!((l.sidebar.w / w - 0.074).abs() < 0.008, "sidebar w ratio {}", l.sidebar.w / w);
-        for i in 0..4 {
-            assert!(
-                l.sidebar_items[i].bottom() <= l.sidebar_items[i + 1].y + 0.5,
-                "sidebar items {} and {} overlap",
-                i,
-                i + 1
-            );
-        }
-
-        // 2. Top bar: Pioneer brand left, top-right 6-dot menu REMOVED, clock flush far-right
-        assert!(l.brand_rect.w > 100.0 && l.brand_rect.h > 20.0);
-        assert_eq!(l.top_menu_btn.w, 0.0);
-        assert_eq!(l.top_menu_btn.h, 0.0);
-        assert!(l.clock_rect.w > 200.0 && l.clock_rect.h > 40.0, "header clock missing");
-        assert!(
-            (l.clock_rect.right() - l.home_dock_bg.right()).abs() < 1.5,
-            "header clock right {} should align flush with dock right {}",
-            l.clock_rect.right(),
-            l.home_dock_bg.right()
-        );
-        assert!(
-            (l.brand_rect.x - l.album_art.x).abs() < 8.0,
-            "brand x {} vs album_art x {}",
-            l.brand_rect.x,
-            l.album_art.x
-        );
-
-        // 3. Vertical rhythm preserved: top bar ~15.4%, upper cards ~53.0%, dock ~20.2%, bottom bar ~8.3%
-        assert!((l.media_card.y / h - 0.154).abs() < 0.012, "media y {}", l.media_card.y / h);
-        assert!((l.media_card.h / h - 0.530).abs() < 0.015, "media h {}", l.media_card.h / h);
-        assert!((l.home_dock_bg.h / h - 0.202).abs() < 0.012, "dock h {}", l.home_dock_bg.h / h);
-        assert!((l.bottom_bar.h / h - 0.083).abs() < 0.010, "bot h {}", l.bottom_bar.h / h);
-
-        // 4. Media card internals
-        assert!((l.album_art.w - l.album_art.h).abs() < 1.0, "album art must be square");
-        let art_top_ratio = (l.album_art.y - l.media_card.y) / l.media_card.h;
-        assert!((art_top_ratio - 0.079).abs() < 0.02, "album art top ratio {}", art_top_ratio);
-        let prog_cy_ratio = (l.media_progress.cy() - l.media_card.y) / l.media_card.h;
-        assert!((prog_cy_ratio - 0.641).abs() < 0.02, "progress cy ratio {}", prog_cy_ratio);
-        let play_cy_ratio = (l.media_play_btn.cy() - l.media_card.y) / l.media_card.h;
-        assert!((play_cy_ratio - 0.824).abs() < 0.02, "play cy ratio {}", play_cy_ratio);
-
-        // 5. Right column: duplicate clock card removed, Weather expanded upward to top of Media Card,
-        //    BT card phone button removed, Recent Call phone button preserved
-        assert_eq!(l.info_date_card.w, 0.0);
-        assert_eq!(l.info_date_card.h, 0.0);
-        assert!(
-            (l.info_weather_card.y - l.media_card.y).abs() < 1.0,
-            "weather card top {} must align with media card top {}",
-            l.info_weather_card.y,
-            l.media_card.y
-        );
-        assert!(
-            l.info_weather_card.h > l.media_card.h * 0.45,
-            "weather card should expand to cover old clock card space (h={} vs media_h={})",
-            l.info_weather_card.h,
-            l.media_card.h
-        );
-        assert_eq!(l.info_bt_call_btn.w, 0.0);
-        assert_eq!(l.info_bt_call_btn.h, 0.0);
-        assert!(l.info_call_btn.w > 40.0 && l.info_call_btn.h > 40.0);
-        assert!((l.info_call_card.bottom() - l.media_card.bottom()).abs() < 1.5);
-
-        // 6. All 7 home dock slots tile dock width edge-to-edge without gaps
-        let sum_w: f32 = l.home_slots.iter().map(|s| s.w).sum();
-        assert!((sum_w - l.home_dock_bg.w).abs() < 1.0);
-
-        // 7. Page 3 bottom dock removed; map_hero_card expands to full viewport height
-        assert_eq!(l.page3_dock_bg.w, 0.0);
-        assert_eq!(l.page3_dock_bg.h, 0.0);
-        assert!(
-            (l.map_hero_card.y - l.page_viewport.y).abs() < 1.0,
-            "map_hero_card y {} vs viewport y {}",
-            l.map_hero_card.y,
-            l.page_viewport.y
-        );
-        assert!(
-            (l.map_hero_card.h - l.page_viewport.h).abs() < 1.0,
-            "map_hero_card h {} should fill viewport h {}",
-            l.map_hero_card.h,
-            l.page_viewport.h
-        );
-        // Page 2 & Page 3 Auto buttons + Page 3 Change Map App button moved exclusively to Settings
-        assert_eq!(l.eq_auto_toggle.w, 0.0);
-        assert_eq!(l.eq_auto_toggle.h, 0.0);
-        assert_eq!(l.map_auto_toggle.w, 0.0);
-        assert_eq!(l.map_auto_toggle.h, 0.0);
-        assert_eq!(l.map_pick_btn.w, 0.0);
-        assert_eq!(l.map_pick_btn.h, 0.0);
-        assert_eq!(l.eq_sliders.len(), 13);
-        assert_eq!(l.eq_presets.len(), 8);
-        assert!(l.map_launch_btn.w > l.map_hero_card.w * 0.40);
-    }
-
-    #[test]
-    fn test_layout_safe_across_automotive_resolutions() {
-        for &(w, h, d) in &[
-            (1024.0, 600.0, 1.0),
-            (1280.0, 720.0, 1.5),
-            (1575.0, 836.0, 2.0),
-            (1920.0, 1080.0, 2.0),
-            (2000.0, 1200.0, 2.0),
-            (2400.0, 1080.0, 2.5),
-        ] {
-            let l = layout::Layout::compute(w, h, d);
-            assert!(l.media_card.right() < l.info_weather_card.x);
-            assert!(l.info_weather_card.bottom() < l.info_bt_card.y);
-            assert!(l.info_bt_card.bottom() < l.info_call_card.y);
-            assert!(l.info_call_card.bottom() <= l.home_dock_bg.y);
-            assert!(l.home_dock_bg.bottom() <= l.bottom_bar.y + 1.0);
-            assert!(l.media_prev_btn.right() < l.media_play_btn.x);
-            assert!(l.media_play_btn.right() < l.media_next_btn.x);
-            assert!(l.brand_rect.w >= l.top_bar.h * 2.25 && l.brand_rect.h >= l.top_bar.h * 0.70);
-            assert!(l.brand_rect.right() < l.clock_rect.x);
-            assert!(l.clock_rect.right() <= w + 0.5);
-        }
-    }
-
-    #[test]
-    fn test_default_home_slots_populate_all_7_pioneer_icons() {
-        // Even with zero installed third-party apps, first launch must populate all 7 Pioneer dock slots
-        let slots = dsp_matcher::build_default_home_slots(&[]);
-        assert_eq!(slots.iter().filter(|s| s.is_some()).count(), 7);
-        assert_eq!(slots[0].as_ref().unwrap().label, "Apple CarPlay");
-        assert_eq!(slots[1].as_ref().unwrap().label, "Android Auto");
-        assert_eq!(slots[2].as_ref().unwrap().label, "Digital Radio");
-        assert_eq!(slots[3].as_ref().unwrap().label, "Radio");
-        assert_eq!(slots[4].as_ref().unwrap().label, "Bluetooth Audio");
-        assert_eq!(slots[5].as_ref().unwrap().label, "Phone");
-        assert_eq!(slots[6].as_ref().unwrap().label, "Settings");
-    }
-
-    #[test]
-    fn test_five_button_sidebar_and_top_clock_actions() {
+    fn test_five_button_rail_actions() {
         let mut engine = LauncherEngine::new(String::new());
         engine.resize(1575.0, 836.0, 2.0);
         while engine.pop_action().is_some() {}
@@ -1067,12 +996,6 @@ mod tests {
         let recents_act = engine.pop_action().expect("Expected OPEN_RECENTS action");
         assert_eq!(recents_act.kind, state::action_kind::OPEN_RECENTS);
 
-        // Tap far-right header clock -> toggles 24H/12H
-        let before_24h = engine.config.use_24h;
-        let clk = engine.layout.clock_rect;
-        engine.on_touch(0, clk.cx(), clk.cy(), 500);
-        engine.on_touch(2, clk.cx(), clk.cy(), 550);
-        assert_ne!(engine.config.use_24h, before_24h);
     }
 
     #[test]
@@ -1297,144 +1220,6 @@ mod tests {
     }
 
     #[test]
-    fn test_eq_13_band_custom_presets_and_settings_auto_toggles() {
-        // 1. Verify 13-band EQ labels match exact user specification
-        assert_eq!(
-            state::EQ_BAND_LABELS,
-            [
-                "50Hz", "80Hz", "125Hz", "200Hz", "315Hz", "630Hz", "1kHz",
-                "1.6kHz", "2.5kHz", "4kHz", "6.3kHz", "10kHz", "16kHz",
-            ]
-        );
-
-        // 2. Verify geometry across all automotive screens: 13 sliders + 8 presets + Save C1/C2 + NO Auto on pages
-        for &(w, h, d) in &[
-            (1024.0_f32, 600.0_f32, 1.0_f32),
-            (1280.0, 720.0, 1.5),
-            (1575.0, 836.0, 2.0),
-            (1920.0, 1080.0, 2.0),
-            (2400.0, 1080.0, 2.5),
-        ] {
-            let l = layout::Layout::compute(w, h, d);
-            assert_eq!(l.eq_auto_toggle.w, 0.0, "{}x{}: Page 2 Auto must be removed", w, h);
-            assert_eq!(l.map_auto_toggle.w, 0.0, "{}x{}: Page 3 Auto must be removed", w, h);
-            assert!(l.eq_pick_btn.right() < l.eq_launch_btn.x);
-            for i in 0..7 {
-                assert!(l.eq_presets[i].right() < l.eq_presets[i + 1].x);
-            }
-            for i in 0..12 {
-                assert!(l.eq_sliders[i].right() <= l.eq_sliders[i + 1].x + 0.5);
-            }
-            assert!(l.eq_sliders[12].right() < l.eq_bass_slider.x);
-            assert!(l.eq_bass_slider.bottom() < l.eq_virt_slider.y);
-            assert!(l.eq_virt_slider.bottom() < l.eq_save_custom1_btn.y);
-            assert!((l.eq_save_custom1_btn.w - l.eq_bass_slider.w).abs() < 0.5);
-            assert_eq!(l.eq_save_custom2_btn.w, 0.0);
-            assert!(l.eq_save_custom1_btn.bottom() <= l.eq_panel_card.bottom() + 0.5);
-        }
-
-        // 3. Test tuning 13 bands, saving Custom 1 & Custom 2, loading presets, and config roundtrip
-        let mut engine = LauncherEngine::new(String::new());
-        engine.resize(1280.0, 720.0, 1.5);
-        engine.pager.snap_to(1);
-        for _ in 0..40 {
-            engine.tick(0.016, 100);
-        }
-        while engine.pop_action().is_some() {}
-
-        // Drag band 0 (50Hz) near top (+100) and drag horizontally across band 12 (16kHz) near bottom (-100)
-        let s0 = engine.layout.eq_sliders[0];
-        let s12 = engine.layout.eq_sliders[12];
-        engine.on_touch(0, s0.cx(), s0.y + 4.0, 200);
-        engine.on_touch(2, s0.cx(), s0.y + 4.0, 230);
-        assert_eq!(engine.config.eq_bands[0], 100);
-        assert_eq!(engine.config.eq_preset, 8);
-
-        let eq_act = engine.pop_action().expect("Expected APPLY_EQ action");
-        assert_eq!(eq_act.kind, state::action_kind::APPLY_EQ);
-        assert_eq!(eq_act.arg.split(',').count(), 15, "APPLY_EQ must carry 13 bands + bass + virt");
-
-        engine.on_touch(0, s12.cx(), s12.bottom() - 4.0, 300);
-        engine.on_touch(2, s12.cx(), s12.bottom() - 4.0, 330);
-        assert_eq!(engine.config.eq_bands[12], -100);
-        engine.config.bass_boost = 77;
-        engine.config.virtualizer = 44;
-
-        // Tap unified Save button -> arms save mode, then tap Custom 1 pill to save into Custom 1
-        let save_btn = engine.layout.eq_save_custom1_btn;
-        let c1_pill = engine.layout.eq_presets[6];
-        let c2_pill = engine.layout.eq_presets[7];
-        engine.on_touch(0, save_btn.cx(), save_btn.cy(), 400);
-        engine.on_touch(2, save_btn.cx(), save_btn.cy(), 440);
-        // Tapping Save again cancels, then tapping Save again re-arms
-        engine.on_touch(0, save_btn.cx(), save_btn.cy(), 450);
-        engine.on_touch(2, save_btn.cx(), save_btn.cy(), 460);
-        engine.on_touch(0, save_btn.cx(), save_btn.cy(), 470);
-        engine.on_touch(2, save_btn.cx(), save_btn.cy(), 480);
-        engine.on_touch(0, c1_pill.cx(), c1_pill.cy(), 490);
-        engine.on_touch(2, c1_pill.cx(), c1_pill.cy(), 495);
-        assert_eq!(engine.config.eq_preset, 6);
-        assert_eq!(engine.config.custom_eq_1[0], 100);
-        assert_eq!(engine.config.custom_eq_1[12], -100);
-        assert_eq!(engine.config.custom_bass_1, 77);
-        assert_eq!(engine.config.custom_virt_1, 44);
-
-        // Tap Flat (preset 0) -> resets bands to 0
-        let flat = engine.layout.eq_presets[0];
-        engine.on_touch(0, flat.cx(), flat.cy(), 500);
-        engine.on_touch(2, flat.cx(), flat.cy(), 540);
-        assert_eq!(engine.config.eq_preset, 0);
-        assert_eq!(engine.config.eq_bands, [0; 13]);
-
-        // Tune band 6 (1kHz) to +100, tap unified Save -> tap Custom 2 pill to save into Custom 2
-        let s6 = engine.layout.eq_sliders[6];
-        engine.on_touch(0, s6.cx(), s6.y + 4.0, 600);
-        engine.on_touch(2, s6.cx(), s6.y + 4.0, 630);
-        engine.config.bass_boost = 22;
-        engine.config.virtualizer = 88;
-        engine.on_touch(0, save_btn.cx(), save_btn.cy(), 700);
-        engine.on_touch(2, save_btn.cx(), save_btn.cy(), 720);
-        engine.on_touch(0, c2_pill.cx(), c2_pill.cy(), 740);
-        engine.on_touch(2, c2_pill.cx(), c2_pill.cy(), 760);
-        assert_eq!(engine.config.eq_preset, 7);
-
-        // Tap Custom 1 preset pill (normal mode) -> restores Custom 1 profile completely
-        engine.on_touch(0, c1_pill.cx(), c1_pill.cy(), 800);
-        engine.on_touch(2, c1_pill.cx(), c1_pill.cy(), 840);
-        assert_eq!(engine.config.eq_preset, 6);
-        assert_eq!(engine.config.eq_bands[0], 100);
-        assert_eq!(engine.config.eq_bands[6], 0);
-        assert_eq!(engine.config.eq_bands[12], -100);
-        assert_eq!(engine.config.bass_boost, 77);
-        assert_eq!(engine.config.virtualizer, 44);
-
-        // Tap Custom 2 preset pill (normal mode) -> restores Custom 2 profile completely
-        engine.on_touch(0, c2_pill.cx(), c2_pill.cy(), 900);
-        engine.on_touch(2, c2_pill.cx(), c2_pill.cy(), 940);
-        assert_eq!(engine.config.eq_preset, 7);
-        assert_eq!(engine.config.eq_bands[6], 100);
-        assert_eq!(engine.config.eq_bands[0], 0);
-        assert_eq!(engine.config.bass_boost, 22);
-        assert_eq!(engine.config.virtualizer, 88);
-
-        // Config serialize/deserialize preserves both Custom 1 & Custom 2 + all 13 bands
-        let raw = engine.config.serialize();
-        let loaded = LauncherConfig::deserialize(&raw);
-        assert_eq!(loaded.custom_eq_1[0], 100);
-        assert_eq!(loaded.custom_eq_1[12], -100);
-        assert_eq!(loaded.custom_bass_1, 77);
-        assert_eq!(loaded.custom_virt_1, 44);
-        assert_eq!(loaded.custom_eq_2[6], 100);
-        assert_eq!(loaded.custom_bass_2, 22);
-        assert_eq!(loaded.custom_virt_2, 88);
-
-        // Settings overlay STILL exposes TOGGLE_AUTO_DSP (200) and TOGGLE_AUTO_MAP (202)
-        let (items, _) = engine.compute_settings_layout();
-        assert!(items.iter().any(|it| it.id == state::settings_id::TOGGLE_AUTO_DSP));
-        assert!(items.iter().any(|it| it.id == state::settings_id::TOGGLE_AUTO_MAP));
-    }
-
-    #[test]
     fn test_settings_layout_proportional_and_non_overlapping() {
         for &(w, h, d) in &[
             (1024.0_f32, 600.0_f32, 1.0_f32),
@@ -1448,7 +1233,7 @@ mod tests {
             engine.resize(w, h, d);
             let c = engine.layout.modal_content;
             let (items, total_h) = engine.compute_settings_layout();
-            assert_eq!(items.len(), 24, "{}x{}: expected 24 settings controls", w, h);
+            assert_eq!(items.len(), 26, "{}x{}: expected 26 settings controls", w, h);
 
             // Must fill modal_content cleanly (~88%-100% of modal height) with zero giant bottom dead void!
             let fill_ratio = total_h / c.h;
@@ -1465,17 +1250,17 @@ mod tests {
             // Generous clearance above Section 1, Section 2, and Section 3 for section headers (zero overlap!)
             let bg0 = items.iter().find(|i| i.id == state::settings_id::BG_BLACK).unwrap().rect;
             let sw0 = items.iter().find(|i| i.id == state::settings_id::SWATCH_BASE).unwrap().rect;
-            let auto_dsp = items.iter().find(|i| i.id == state::settings_id::TOGGLE_AUTO_DSP).unwrap().rect;
+            let side = items.iter().find(|i| i.id == state::settings_id::DRIVER_SIDE).unwrap().rect;
             let auto_map = items.iter().find(|i| i.id == state::settings_id::TOGGLE_AUTO_MAP).unwrap().rect;
             let edit_home = items.iter().find(|i| i.id == state::settings_id::EDIT_HOME_GRID).unwrap().rect;
 
             assert!(bg0.y - c.y >= c.h * 0.05, "{}x{}: section 1 header gap too tight", w, h);
-            assert!(auto_dsp.y - sw0.bottom() >= c.h * 0.075, "{}x{}: section 2 header gap too tight", w, h);
+            assert!(side.y - sw0.bottom() >= c.h * 0.075, "{}x{}: section 2 header gap too tight", w, h);
             assert!(edit_home.y - auto_map.bottom() >= c.h * 0.075, "{}x{}: section 3 header gap too tight", w, h);
             assert!(bg0.h >= c.h * 0.16, "{}x{}: theme card height {} crushed on high-res", w, h, bg0.h);
-            assert!(auto_dsp.h >= c.h * 0.085, "{}x{}: action row height {} crushed on high-res", w, h, auto_dsp.h);
+            assert!(side.h >= c.h * 0.085, "{}x{}: action row height {} crushed on high-res", w, h, side.h);
 
-            // Pairwise zero-overlap check across all 24 controls
+            // Pairwise zero-overlap check across all controls
             for i in 0..items.len() {
                 let a = items[i].rect;
                 assert!(a.x >= c.x - 0.5 && a.right() <= c.right() + 0.5);
@@ -1537,14 +1322,7 @@ mod tests {
         engine.resize(1575.0, 836.0, 2.0);
         while engine.pop_action().is_some() {}
 
-        // 1. Top-left Wi-Fi indicator sits inside top-left corner of left rail, cleanly above rail[0]
-        let wf = engine.layout.wifi_status_btn;
-        assert!(wf.w > 40.0 && wf.h > 40.0, "wifi_status_btn must be sized");
-        assert_eq!(wf.x, 0.0);
-        assert_eq!(wf.y, 0.0);
-        assert!(wf.bottom() < engine.layout.sidebar_items[0].y, "wifi_status_btn must not overlap screen-off button");
-
-        // 2. Wi-Fi state transitions: OFF (-1), ON/Disconnected (0), Connected (1..=4 clamped)
+        // Wi-Fi state transitions: OFF (-1), ON/Disconnected (0), Connected (1..=4 clamped)
         engine.update_wifi(false, true, 4);
         assert!(!engine.wifi.enabled);
         assert!(!engine.wifi.connected);
@@ -1563,11 +1341,11 @@ mod tests {
         engine.update_wifi(true, true, 9);
         assert_eq!(engine.wifi.level, 4);
 
-        // 3. Tapping the top-left Wi-Fi status icon emits OPEN_WIFI
-        engine.on_touch(0, wf.cx(), wf.cy(), 100);
-        engine.on_touch(2, wf.cx(), wf.cy(), 140);
-        let act = engine.pop_action().expect("Expected OPEN_WIFI action");
-        assert_eq!(act.kind, state::action_kind::OPEN_WIFI);
+        // The Wi-Fi rail icon is gone: Settings opens Android's Wi-Fi page
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::WIFI_SETTINGS);
+        assert_eq!(engine.pop_action().unwrap().kind, state::action_kind::OPEN_WIFI);
+        assert_eq!(engine.overlay, Overlay::None);
     }
 
     #[test]
@@ -1633,42 +1411,4 @@ mod tests {
         assert_eq!(engine.display_feels_like(), 95);
     }
 
-    #[test]
-    fn test_change_map_app_moved_from_page3_to_settings() {
-        let mut engine = LauncherEngine::new(String::new());
-        engine.resize(1575.0, 836.0, 2.0);
-        engine.pager.snap_to(2);
-        engine.pager.scroll_x = 2.0;
-        while engine.pop_action().is_some() {}
-
-        // 1. Page 3 no longer exposes Change Map App (map_pick_btn zeroed, Launch Map spans full right column)
-        assert_eq!(engine.layout.map_pick_btn.w, 0.0);
-        assert_eq!(engine.layout.map_pick_btn.h, 0.0);
-        let btn = engine.layout.map_launch_btn;
-        assert!(btn.w > engine.layout.map_hero_card.w * 0.40);
-        assert!(btn.right() <= engine.layout.map_hero_card.right());
-
-        // Tapping right half of Launch Map emits LAUNCH_MAP (not MapApp picker)
-        let tap_x = btn.x + btn.w * 0.80;
-        let tap_y = btn.cy();
-        engine.on_touch(0, tap_x, tap_y, 100);
-        engine.on_touch(2, tap_x, tap_y, 140);
-        assert_eq!(engine.overlay, state::Overlay::None);
-        let act = engine.pop_action().expect("Expected LAUNCH_MAP action");
-        assert_eq!(act.kind, state::action_kind::LAUNCH_MAP);
-
-        // 2. Inside Settings overlay, tapping PICK_MAP_APP opens AppPicker(MapApp)
-        engine.open_overlay(state::Overlay::Settings);
-        let (items, _) = engine.compute_settings_layout();
-        let pick_item = items
-            .iter()
-            .find(|it| it.id == state::settings_id::PICK_MAP_APP)
-            .expect("Expected PICK_MAP_APP in Settings");
-        engine.on_touch(0, pick_item.rect.cx(), pick_item.rect.cy(), 200);
-        engine.on_touch(2, pick_item.rect.cx(), pick_item.rect.cy(), 240);
-        assert_eq!(
-            engine.overlay,
-            state::Overlay::AppPicker(state::PickerTarget::MapApp)
-        );
-    }
 }

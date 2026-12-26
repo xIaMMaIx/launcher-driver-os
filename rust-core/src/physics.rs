@@ -1,13 +1,13 @@
 //! Critically-damped spring physics and gesture recognition in Rust.
 //! Runs with zero heap allocations for silky 60fps swiping even on 1GB Android 7.1 units.
 
-pub const PAGE_COUNT: usize = 3;
+pub const PAGE_COUNT: usize = 2;
 
 #[derive(Debug, Clone, Copy)]
 pub struct PagerPhysics {
-    /// Current horizontal page offset in [0.0, 2.0] (can overscroll slightly during drag).
+    /// Current horizontal page offset in [0.0, 1.0] (can overscroll slightly during drag).
     pub scroll_x: f32,
-    /// Target page index (0, 1, 2).
+    /// Target page index (0, 1).
     pub target_page: usize,
     /// Current velocity in pages/second.
     pub velocity: f32,
