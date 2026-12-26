@@ -220,19 +220,17 @@ public final class SystemBridge {
 
     // GPS & Automotive Power-Aware Weather Sync
     // Syncs on startup / ACC ON / Screen ON + every 50 minutes (within 45-60 min target),
+    // retries failures with backoff (and as soon as a network appears),
     // and STOPS immediately on ACC OFF / Screen OFF / Shutdown / Display Blackout.
-    private static final long WEATHER_SYNC_INTERVAL_MS = 50L * 60L * 1000L;
-    private static final long WEATHER_WAKE_DEBOUNCE_MS = 60L * 1000L;
+    private final WeatherSyncPolicy weatherPolicy = new WeatherSyncPolicy(); // main thread only
     private LocationManager locationManager;
     private double lastLat = 13.7563; // Default Bangkok fallback if GPS unavailable
     private double lastLon = 100.5018;
     private boolean hasGpsCoords = false;
-    private volatile boolean weatherFetchedWithRealGps = false;
     private volatile boolean weatherSyncAllowed = true;
     private volatile boolean displayBlackout = false;
     private volatile boolean powerReceiverRegistered = false;
     private volatile HttpURLConnection activeWeatherConn;
-    private long lastWeatherFetchMs = 0L;
 
     private final Runnable weatherSyncRunnable = new Runnable() {
         @Override
@@ -279,10 +277,8 @@ public final class SystemBridge {
             NativeBridge.nativeUpdateGps(speedKmh, bearing, true, coords);
             listener.onSystemStateUpdated();
             if (weatherSyncAllowed && !displayBlackout && isDeviceScreenInteractive()) {
-                long elapsed = System.currentTimeMillis() - lastWeatherFetchMs;
-                if (!weatherFetchedWithRealGps || elapsed >= WEATHER_SYNC_INTERVAL_MS) {
-                    refreshWeatherAsync(!weatherFetchedWithRealGps);
-                    scheduleNextWeatherSync();
+                if (weatherPolicy.isDueForGpsFix(SystemClock.elapsedRealtime())) {
+                    refreshWeatherAsync(true);
                 }
             }
         }
@@ -428,6 +424,9 @@ public final class SystemBridge {
                 if (newRssi > -127 && newRssi < 0) {
                     wifiCallbackRssi = newRssi;
                 }
+            } else if (ConnectivityManager.CONNECTIVITY_ACTION.equals(act)
+                    && !intent.getBooleanExtra(ConnectivityManager.EXTRA_NO_CONNECTIVITY, false)) {
+                onNetworkAvailableForWeather();
             }
             refreshWifiAsync();
         }
@@ -516,9 +515,7 @@ public final class SystemBridge {
             weatherSyncAllowed = true;
             startLocationUpdates();
             scheduleNextWeatherSync();
-            if (lastWeatherFetchMs == 0L || (System.currentTimeMillis() - lastWeatherFetchMs) >= WEATHER_SYNC_INTERVAL_MS) {
-                refreshWeatherAsync(false);
-            }
+            refreshWeatherAsync(false);
         }
     }
 
@@ -542,9 +539,7 @@ public final class SystemBridge {
             weatherSyncAllowed = true;
             startLocationUpdates();
             scheduleNextWeatherSync();
-            if (lastWeatherFetchMs == 0L || (System.currentTimeMillis() - lastWeatherFetchMs) >= WEATHER_SYNC_INTERVAL_MS) {
-                refreshWeatherAsync(false);
-            }
+            refreshWeatherAsync(false);
             pushCurrentMediaState();
             refreshBluetoothAsync();
             refreshWifiAsync();
@@ -2206,8 +2201,7 @@ public final class SystemBridge {
         weatherSyncAllowed = true;
         startLocationUpdates();
         // Sync weather on ignition/screen wake (with 60s anti-bounce guard) + schedule every 50 min
-        long elapsed = System.currentTimeMillis() - lastWeatherFetchMs;
-        if (lastWeatherFetchMs == 0L || elapsed >= WEATHER_WAKE_DEBOUNCE_MS) {
+        if (weatherPolicy.isDueOnWake(SystemClock.elapsedRealtime())) {
             refreshWeatherAsync(true);
         }
         scheduleNextWeatherSync();
@@ -2232,8 +2226,37 @@ public final class SystemBridge {
     private void scheduleNextWeatherSync() {
         mainHandler.removeCallbacks(weatherSyncRunnable);
         if (weatherSyncAllowed && !displayBlackout && isDeviceScreenInteractive()) {
-            mainHandler.postDelayed(weatherSyncRunnable, WEATHER_SYNC_INTERVAL_MS);
+            long delay = weatherPolicy.nextDelayMs(SystemClock.elapsedRealtime());
+            if (delay >= 0L) {
+                mainHandler.postDelayed(weatherSyncRunnable, delay);
+            }
         }
+    }
+
+    /** Main thread. Retries a failed weather sync right away once connectivity returns. */
+    private void onNetworkAvailableForWeather() {
+        if (!weatherSyncAllowed || displayBlackout) return;
+        if (weatherPolicy.onNetworkAvailable(SystemClock.elapsedRealtime())) {
+            refreshWeatherAsync(false);
+        }
+    }
+
+    /** Main thread. Records the outcome of a weather request and schedules the next one. */
+    private void onWeatherRequestFinished(boolean success, boolean usedGps) {
+        long now = SystemClock.elapsedRealtime();
+        if (success) {
+            weatherPolicy.onSuccess(now, usedGps);
+        } else if (weatherSyncAllowed && !displayBlackout) {
+            weatherPolicy.onFailure(now);
+        } else {
+            weatherPolicy.onCancelled();
+        }
+        if (!weatherSyncAllowed || displayBlackout) return;
+        // A first GPS fix that arrived mid-request replaces the fallback-location result now
+        if (success && hasGpsCoords && weatherPolicy.isDueForGpsFix(now)) {
+            refreshWeatherAsync(true);
+        }
+        scheduleNextWeatherSync();
     }
 
     private void stopWeatherSync() {
@@ -2287,22 +2310,27 @@ public final class SystemBridge {
         if (!force && (!weatherSyncAllowed || displayBlackout || !isDeviceScreenInteractive())) {
             return;
         }
-        long now = System.currentTimeMillis();
-        if (!force && lastWeatherFetchMs > 0 && (now - lastWeatherFetchMs) < WEATHER_SYNC_INTERVAL_MS) {
+        if (!force && !weatherPolicy.isDue(SystemClock.elapsedRealtime())) {
             return;
         }
-        lastWeatherFetchMs = now;
+        // Never queue more than one request: bgExec is shared with app loading, BT and Wi-Fi
+        if (!weatherPolicy.tryBegin()) {
+            return;
+        }
         final boolean fetchedWithGps = hasGpsCoords;
+        final double lat = lastLat;
+        final double lon = lastLon;
         bgExec.execute(() -> {
-            if (!force && (!weatherSyncAllowed || displayBlackout || !isDeviceScreenInteractive())) {
-                return;
-            }
             HttpURLConnection conn = null;
+            boolean success = false;
             try {
+                if (!force && (!weatherSyncAllowed || displayBlackout || !isDeviceScreenInteractive())) {
+                    return;
+                }
                 String urlStr = String.format(
                         Locale.US,
                         "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,wind_gusts_10m,relative_humidity_2m&timezone=auto",
-                        lastLat, lastLon);
+                        lat, lon);
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 activeWeatherConn = conn;
                 conn.setConnectTimeout(5000);
@@ -2332,10 +2360,7 @@ public final class SystemBridge {
                     int gustKmh = (int) Math.round(extractJsonNumber(sub, "\"wind_gusts_10m\":", windKmh));
                     int humidity = (int) Math.round(extractJsonNumber(sub, "\"relative_humidity_2m\":", -1.0));
 
-                    String city = resolveCityName(lastLat, lastLon);
-                    if (fetchedWithGps) {
-                        weatherFetchedWithRealGps = true;
-                    }
+                    String city = resolveCityName(lat, lon);
                     NativeBridge.nativeUpdateWeather(
                             (int) Math.round(temp),
                             (int) Math.round(feels),
@@ -2346,15 +2371,18 @@ public final class SystemBridge {
                             humidity,
                             city,
                             true);
+                    success = true;
                     mainHandler.post(listener::onSystemStateUpdated);
                 }
             } catch (Throwable ignored) {
-                // Offline head unit or aborted on ACC OFF / Screen OFF: fail silently
+                // Offline head unit or aborted on ACC OFF / Screen OFF: retried by weatherPolicy
             } finally {
                 if (activeWeatherConn == conn) {
                     activeWeatherConn = null;
                 }
                 if (conn != null) conn.disconnect();
+                final boolean ok = success;
+                mainHandler.post(() -> onWeatherRequestFinished(ok, fetchedWithGps));
             }
         });
     }
