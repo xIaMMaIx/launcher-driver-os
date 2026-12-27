@@ -649,16 +649,16 @@ impl LauncherEngine {
                             }
                         } else if !self.layout.sidebar.contains(self.down_x, self.down_y) {
                             if total_dx.abs() > slop && total_dx.abs() > total_dy.abs() * 1.15 {
-                                self.drag_mode = DragMode::HorizontalPage;
                                 self.pressed_sidebar = -1;
-                                let page_w = self.layout.page_viewport.w.max(1.0);
-                                self.pager.drag_delta(-dx / page_w, dt);
-                            } else if self.dock_is_showing()
-                                && self.layout.home_dock_bg.contains(self.down_x, self.down_y)
-                                && total_dy.abs() > slop
-                            {
-                                self.drag_mode = DragMode::DockRow;
-                                self.dock_pager.drag_delta(-dy / self.layout.home_dock_bg.h.max(1.0), dt);
+                                // Sideways on the dock turns the dock; anywhere else it turns the page
+                                if self.down_on_dock() {
+                                    self.drag_mode = DragMode::DockRow;
+                                    self.dock_pager.drag_delta(-dx / self.layout.home_dock_bg.w.max(1.0), dt);
+                                } else {
+                                    self.drag_mode = DragMode::HorizontalPage;
+                                    let page_w = self.layout.page_viewport.w.max(1.0);
+                                    self.pager.drag_delta(-dx / page_w, dt);
+                                }
                             }
                         }
                     }
@@ -667,7 +667,7 @@ impl LauncherEngine {
                         self.pager.drag_delta(-dx / page_w, dt);
                     }
                     DragMode::DockRow => {
-                        self.dock_pager.drag_delta(-dy / self.layout.home_dock_bg.h.max(1.0), dt);
+                        self.dock_pager.drag_delta(-dx / self.layout.home_dock_bg.w.max(1.0), dt);
                     }
                     DragMode::VerticalOverlay => {
                         self.overlay_scroll.drag(dy, dt);
@@ -687,7 +687,11 @@ impl LauncherEngine {
                 self.pressed_sidebar = -1;
                 match self.drag_mode {
                     DragMode::Pending => {
-                        if !self.long_press_fired {
+                        // Sliding up or down off a dock button is not a press
+                        let slid = self.overlay == Overlay::None
+                            && self.down_on_dock()
+                            && (y - self.down_y).abs() > slop * 2.0;
+                        if !self.long_press_fired && !slid {
                             self.handle_tap(x, y);
                         }
                     }
@@ -729,6 +733,10 @@ impl LauncherEngine {
     /// The picture skin keeps the dock in its bar on both pages.
     fn dock_is_showing(&self) -> bool {
         self.config.wallpaper_skin || self.pager.target_page == 0
+    }
+
+    fn down_on_dock(&self) -> bool {
+        self.dock_is_showing() && self.layout.home_dock_bg.contains(self.down_x, self.down_y)
     }
 
     fn hit_sidebar(&self, x: f32, y: f32) -> i32 {
@@ -843,10 +851,10 @@ impl LauncherEngine {
                 self.push_action(action_kind::VOLUME_DOWN, String::new());
             }
             2 => {
-                // Recent Apps (overlapping tilted cards icon) -> triggers Android Recent Apps
+                // Microphone -> Google Assistant, which answers in a panel over the bottom of the screen
                 self.overlay = Overlay::None;
                 self.edit_mode = false;
-                self.push_action(action_kind::OPEN_RECENTS, String::new());
+                self.push_action(action_kind::LAUNCH_VOICE, self.config.voice_package.clone());
             }
             3 => {
                 // App Drawer (Pioneer asymmetric grid icon)
@@ -933,7 +941,7 @@ impl LauncherEngine {
         }
     }
 
-    /// The same five rects serve whichever dock row is showing. Returns true when the tap was used.
+    /// The same rects serve whichever dock row is showing. Returns true when the tap was used.
     fn handle_dock_tap(&mut self, x: f32, y: f32) -> bool {
         for col in 0..DOCK_COLS {
             let i = self.dock_pager.target_page * DOCK_COLS + col;

@@ -357,7 +357,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
     let buf = with_engine(|e| {
         let l = &e.layout;
         // Order is mirrored by the R_* constants in LauncherView.java
-        let mut v = Vec::with_capacity(212);
+        let mut v = Vec::with_capacity(220);
         push_rect(&mut v, l.sidebar); // 0
         l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..24
         push_rect(&mut v, l.page_viewport); // 24
@@ -377,22 +377,22 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         push_rect(&mut v, l.info_card); // 84
         push_rect(&mut v, l.speed_card); // 88
         push_rect(&mut v, l.home_dock_bg); // 92
-        l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 96..116
-        l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 116..136
-        push_rect(&mut v, l.map_card); // 136
-        push_rect(&mut v, l.drive_info_card); // 140
-        push_rect(&mut v, l.heading_card); // 144
-        push_rect(&mut v, l.map_launch_btn); // 148
-        push_rect(&mut v, l.modal_panel); // 152
-        push_rect(&mut v, l.modal_close_btn); // 156
-        push_rect(&mut v, l.modal_content); // 160..164
-        push_rect(&mut v, l.media_open_btn); // 164..168
-        push_rect(&mut v, l.app_reboot_btn); // 168..172
-        push_rect(&mut v, l.clock_area); // 172
-        push_rect(&mut v, l.shortcut_card); // 176
-        push_rect(&mut v, l.shortcut_auto); // 180
-        push_rect(&mut v, l.shortcut_map); // 184
-        for vol in [l.volume, l.drive_volume] { // 188..200, 200..212
+        l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 96..120
+        l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 120..144
+        push_rect(&mut v, l.map_card); // 144
+        push_rect(&mut v, l.drive_info_card); // 148
+        push_rect(&mut v, l.heading_card); // 152
+        push_rect(&mut v, l.map_launch_btn); // 156
+        push_rect(&mut v, l.modal_panel); // 160
+        push_rect(&mut v, l.modal_close_btn); // 164
+        push_rect(&mut v, l.modal_content); // 168..172
+        push_rect(&mut v, l.media_open_btn); // 172..176
+        push_rect(&mut v, l.app_reboot_btn); // 176..180
+        push_rect(&mut v, l.clock_area); // 180
+        push_rect(&mut v, l.shortcut_card); // 184
+        push_rect(&mut v, l.shortcut_auto); // 188
+        push_rect(&mut v, l.shortcut_map); // 192
+        for vol in [l.volume, l.drive_volume] { // 196..208, 208..220
             push_rect(&mut v, vol.card);
             push_rect(&mut v, vol.minus);
             push_rect(&mut v, vol.plus);
@@ -439,7 +439,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [27] wifi_level (-1..4)
 ///   [28] app_grid_cols
 ///   [29] picker_extra_count
-///   [30] home_slot_count (0..10)
+///   [30] home_slot_count (0..12)
 ///   [31] bt_signal_bars (-1..4)
 ///   [32] screen_off, [33] media_seeking, [34] media position (s), [35] media duration (s)
 #[no_mangle]
@@ -842,9 +842,9 @@ mod tests {
         engine.pager.jump_immediate(1);
         let (x, y) = (l.home_slots[0].cx(), l.home_slots[0].cy());
         engine.on_touch(0, x, y, 100);
-        engine.on_touch(1, x, y - 40.0, 140);
-        engine.on_touch(1, x, y - 100.0, 180);
-        engine.on_touch(2, x, y - 100.0, 200);
+        engine.on_touch(1, x - 40.0, y, 140);
+        engine.on_touch(1, x - 140.0, y, 180);
+        engine.on_touch(2, x - 140.0, y, 200);
         assert_eq!(engine.dock_pager.target_page, 1);
         tap(&mut engine, l.home_slots[0]);
         assert_eq!(engine.pop_action().unwrap().arg, "com.syu.radio");
@@ -879,7 +879,7 @@ mod tests {
         ]);
         while engine.pop_action().is_some() {}
         let labels: Vec<&str> =
-            engine.config.home_slots[DOCK_COLS..].iter().map(|s| s.as_ref().unwrap().label.as_str()).collect();
+            engine.config.home_slots[DOCK_COLS..].iter().flatten().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["วิทยุ", "เพลง USB", "แผนที่", "เสียงของจอ", "ตั้งค่า"]);
 
         let slots = engine.layout.home_slots;
@@ -979,10 +979,10 @@ mod tests {
             tap(&mut engine, first);
             assert_eq!(engine.pop_action().unwrap().arg, "com.waze");
 
-            // Swipe up shows the main row without pressing anything, and stops there
-            let up = ((first.cx(), dock.bottom() - 4.0), (first.cx(), dock.y - dock.h * 0.3));
+            // Swiping left shows the main row without pressing anything, and stops there
+            let left = ((dock.cx() + dock.w * 0.2, dock.cy()), (dock.cx() - dock.w * 0.2, dock.cy()));
             for _ in 0..2 {
-                swipe(&mut engine, up.0, up.1);
+                swipe(&mut engine, left.0, left.1);
                 assert_eq!((engine.dock_pager.target_page, engine.pager.target_page), (1, 0));
                 assert!(engine.dock_pager.is_settled());
                 assert!(engine.pop_action().is_none());
@@ -991,16 +991,18 @@ mod tests {
             assert_eq!(engine.overlay, Overlay::Settings);
             engine.overlay = Overlay::None;
 
-            swipe(&mut engine, up.1, up.0);
-            assert_eq!(engine.dock_pager.target_page, 1, "a swipe starting above the dock is not a dock swipe");
-            engine.overlay = Overlay::None;
-            while engine.pop_action().is_some() {}
-            swipe(&mut engine, (first.cx(), dock.y + 4.0), (first.cx(), dock.bottom()));
-            assert_eq!(engine.dock_pager.target_page, 0);
+            // Up or down does nothing, not even press the button under the finger
+            swipe(&mut engine, (last.cx(), dock.bottom() - 4.0), (last.cx(), dock.y + 4.0));
+            assert_eq!((engine.dock_pager.target_page, engine.overlay), (1, Overlay::None));
+            assert!(engine.pop_action().is_none());
 
-            // Sideways on the dock still changes page, and Home returns to the shortcut row
+            swipe(&mut engine, left.1, left.0);
+            assert_eq!((engine.dock_pager.target_page, engine.pager.target_page), (0, 0));
+
+            // Sideways above the dock changes page, and Home returns to the shortcut row
             engine.dock_pager.jump_immediate(1);
-            swipe(&mut engine, (dock.cx(), dock.cy()), (dock.cx() - w * 0.3, dock.cy()));
+            let above = dock.y - h * 0.2;
+            swipe(&mut engine, (w * 0.6, above), (w * 0.3, above));
             assert_eq!((engine.pager.target_page, engine.dock_pager.target_page), (1, 1));
             engine.on_home_pressed();
             assert_eq!((engine.pager.target_page, engine.dock_pager.target_page), (0, 0));
@@ -1027,6 +1029,18 @@ mod tests {
         tap_setting(&mut engine, state::settings_id::RESET_GRIDS);
         assert_eq!(engine.config.home_slots[2].as_ref().unwrap().package_name, "com.my.app");
         assert_eq!(engine.config.home_slots[DOCK_COLS].as_ref().unwrap().package_name, "internal://radio");
+    }
+
+    #[test]
+    fn test_five_button_rows_become_six() {
+        let old = "initialized=1\ndock_version=3\nhome_0=a||A\nhome_4=e||E\nhome_5=com.my.radio||วิทยุ\nhome_9=internal://settings||ตั้งค่า\n";
+        let mut cfg = LauncherConfig::deserialize(old);
+        for _ in 0..2 {
+            let filled: Vec<(usize, &str)> =
+                cfg.home_slots.iter().enumerate().filter_map(|(i, s)| Some((i, s.as_ref()?.package_name.as_str()))).collect();
+            assert_eq!(filled, [(0, "a"), (4, "e"), (6, "com.my.radio"), (10, "internal://settings")]);
+            cfg = LauncherConfig::deserialize(&cfg.serialize());
+        }
     }
 
     #[test]
@@ -1166,14 +1180,14 @@ mod tests {
         assert_eq!(engine.pop_action().expect("Expected REBOOT action").kind, state::action_kind::REBOOT);
         assert_eq!(engine.overlay, Overlay::AppDrawer);
 
-        // Tap rail[2] (Recent Apps) -> closes overlay, stays on Page 1, and emits OPEN_RECENTS
+        // Tap rail[2] (microphone) -> closes overlay, stays on Page 1, and emits LAUNCH_VOICE
         let r1 = engine.layout.sidebar_items[2];
         engine.on_touch(0, r1.cx(), r1.cy(), 400);
         engine.on_touch(2, r1.cx(), r1.cy(), 450);
         assert_eq!(engine.overlay, Overlay::None);
         assert_eq!(engine.pager.target_page, 0);
-        let recents_act = engine.pop_action().expect("Expected OPEN_RECENTS action");
-        assert_eq!(recents_act.kind, state::action_kind::OPEN_RECENTS);
+        let voice_act = engine.pop_action().expect("Expected LAUNCH_VOICE action");
+        assert_eq!(voice_act.kind, state::action_kind::LAUNCH_VOICE);
 
         // Volume + and - are the two top buttons
         for (i, kind) in [(0, state::action_kind::VOLUME_UP), (1, state::action_kind::VOLUME_DOWN)] {

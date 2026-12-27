@@ -48,7 +48,7 @@ impl Rect {
 }
 
 /// Icon-only buttons on the driver-side rail:
-/// [0] Screen Off, [1] Recent Apps, [2] App Drawer, [3] Volume +, [4] Volume -
+/// [0] Volume +, [1] Volume -, [2] Microphone, [3] App Drawer, [4] Screen Off
 pub const SIDEBAR_COUNT: usize = 5;
 
 /// Inputs besides the screen size that change where things go.
@@ -226,7 +226,7 @@ impl Layout {
         // ============================================================
         // PAGE 1 (HOME)
         // ============================================================
-        let dock_h = page_viewport.h * 0.215;
+        let dock_h = page_viewport.h * 0.180;
         let upper = Rect::new(
             page_viewport.x,
             page_viewport.y,
@@ -345,17 +345,17 @@ impl Layout {
     fn compute_wallpaper(w: f32, h: f32, d: f32, right: bool) -> Self {
         let pad = (w * 0.0155).clamp(h * 0.018, h * 0.034);
         let gap = h * 0.021;
-        let bar_h = h * 0.135;
+        let bar_h = h * 0.100;
         let bar = Rect::new(0.0, h - bar_h, w, bar_h);
         let page_viewport = Rect::new(0.0, 0.0, w, bar.y - gap);
 
         // --- Bar ---
-        let cell = (bar_h * 0.95).min(w * 0.075);
+        let cell = (h * 0.128).min(w * 0.075); // wider than tall: easy to hit in a slim bar
         let sys_w = cell * 3.0;
         let edge = pad * 0.5;
         let sidebar = Rect::new(if right { w - edge - sys_w } else { edge }, bar.y, sys_w, bar_h);
         let mut sidebar_items = [NOWHERE; SIDEBAR_COUNT];
-        // Recent apps, app drawer, screen off; screen off stays at the screen edge
+        // Microphone, app drawer, screen off; screen off stays at the screen edge
         for k in 0..3 {
             let col = if right { k } else { 2 - k };
             sidebar_items[2 + k] = Rect::new(sidebar.x + col as f32 * cell, bar.y, cell, bar_h);
@@ -365,7 +365,7 @@ impl Layout {
         let home_dock_bg = Rect::new((w - dock_w) * 0.5, bar.y, dock_w, bar_h);
         let mut home_slots = [Rect::default(); DOCK_COLS];
         let mut home_slot_delete = [Rect::default(); DOCK_COLS];
-        let badge = bar_h * 0.36;
+        let badge = h * 0.045;
         for i in 0..DOCK_COLS {
             let slot = Rect::new(home_dock_bg.x + dock_pad + i as f32 * cell, bar.y, cell, bar_h);
             home_slots[i] = slot;
@@ -378,7 +378,7 @@ impl Layout {
             *dot = Rect::new(dots_x + i as f32 * dot_w, bar.y, dot_w, bar_h);
         }
         // "Done" takes the place of the dots while editing, clear of the live map on page 2
-        let done_w = (home_dock_bg.x - pad * 2.0).min(bar_h * 2.3);
+        let done_w = (home_dock_bg.x - pad * 2.0).min(h * 0.31);
         let done_h = bar_h * 0.62;
         let done_x = if right { pad } else { w - pad - done_w };
         let done_edit_btn = Rect::new(done_x, bar.cy() - done_h * 0.5, done_w, done_h);

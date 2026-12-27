@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.text.TextUtils;
 import android.util.Log;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -1012,6 +1013,14 @@ public final class SystemBridge {
     }
 
     public void launchVoice(String voicePkg) {
+        // Google's voice screen only works once an assistant app is chosen, which is up to the user
+        if (TextUtils.isEmpty(Settings.Secure.getString(appCtx.getContentResolver(), "assistant"))) {
+            try {
+                appCtx.startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Toast.makeText(appCtx, "แตะ \"แอปผู้ช่วย\" แล้วเลือก Google ก่อนใช้ปุ่มไมค์", Toast.LENGTH_LONG).show();
+                return;
+            } catch (Throwable ignored) {}
+        }
         try {
             Intent i = new Intent(Intent.ACTION_VOICE_COMMAND);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

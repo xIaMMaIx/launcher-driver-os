@@ -200,6 +200,7 @@ pub fn build_default_main_row(apps: &[InstalledApp]) -> [Option<AppSlot>; DOCK_C
         bind(None, INTERNAL_MAP_PKG, "แผนที่"),
         bind(None, INTERNAL_SOUND_PKG, "เสียงของจอ"),
         bind(None, INTERNAL_SETTINGS_PKG, "ตั้งค่า"),
+        None, // left for the user
     ]
 }
 

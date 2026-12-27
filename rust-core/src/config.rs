@@ -5,15 +5,16 @@ use std::fs;
 use std::path::Path;
 
 /// Number of large buttons in one dock row.
-pub const DOCK_COLS: usize = 5;
+pub const DOCK_COLS: usize = 6;
 
-/// Dock buttons in total: slots 0..5 are the user's app shortcuts (the row shown first),
-/// slots 5..10 are the main buttons, reached by swiping the dock up.
+/// Dock buttons in total: slots 0..6 are the user's app shortcuts (the row shown first),
+/// slots 6..12 are the main buttons, reached by swiping the dock sideways.
 pub const MAX_HOME_SLOTS: usize = DOCK_COLS * 2;
 
 /// Saved dock format. 1: seven slots, replaced by the default dock. 2: one row of main buttons,
-/// moved to the second row on load. 3: shortcut row plus main row.
-pub const DOCK_VERSION: i32 = 3;
+/// moved to the second row on load. 3: shortcut row plus main row,
+/// five buttons each. 4: six buttons each.
+pub const DOCK_VERSION: i32 = 4;
 
 /// Internal identifiers for dock buttons that are not tied to one installed app.
 pub const INTERNAL_RADIO_PKG: &str = "internal://radio";
@@ -278,6 +279,10 @@ impl LauncherConfig {
         }
         if cfg.dock_version == 2 {
             cfg.home_slots.rotate_right(DOCK_COLS);
+            cfg.dock_version = DOCK_VERSION;
+        } else if cfg.dock_version == 3 {
+            // The main row started at slot 5; the new sixth button of each row starts empty
+            cfg.home_slots[5..].rotate_right(1);
             cfg.dock_version = DOCK_VERSION;
         }
         cfg

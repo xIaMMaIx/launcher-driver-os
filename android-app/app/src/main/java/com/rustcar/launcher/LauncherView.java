@@ -44,21 +44,21 @@ public final class LauncherView extends View {
     private static final int R_RAIL = 0, R_RAIL_ITEMS = 4, R_VIEWPORT = 24, R_BOTTOM_BAR = 28, R_PAGE_DOTS = 32;
     private static final int R_DONE_EDIT = 40, R_PREV_PAGE = 44, R_PAGE_COUNTER = 48, R_NEXT_PAGE = 52;
     private static final int R_DRIVE_SPEED_CARD = 56, R_MEDIA_CARD = 60, R_ALBUM_ART = 64, R_MEDIA_PROGRESS = 68;
-    private static final int R_MEDIA_PREV = 72, R_MEDIA_PLAY = 76, R_MEDIA_NEXT = 80, R_MEDIA_OPEN = 164;
+    private static final int R_MEDIA_PREV = 72, R_MEDIA_PLAY = 76, R_MEDIA_NEXT = 80, R_MEDIA_OPEN = 172;
     private static final int R_INFO_CARD = 84, R_SPEED_CARD = 88;
-    private static final int R_DOCK = 92, R_DOCK_SLOTS = 96, R_DOCK_DELETE = 116;
-    private static final int R_MAP_CARD = 136, R_DRIVE_INFO_CARD = 140, R_HEADING_CARD = 144, R_MAP_BTN = 148;
-    private static final int R_MODAL = 152, R_MODAL_CLOSE = 156, R_MODAL_CONTENT = 160, R_APP_REBOOT = 168;
+    private static final int R_DOCK = 92, R_DOCK_SLOTS = 96, R_DOCK_DELETE = 120;
+    private static final int R_MAP_CARD = 144, R_DRIVE_INFO_CARD = 148, R_HEADING_CARD = 152, R_MAP_BTN = 156;
+    private static final int R_MODAL = 160, R_MODAL_CLOSE = 164, R_MODAL_CONTENT = 168, R_APP_REBOOT = 176;
     // Picture skin only
-    private static final int R_CLOCK = 172, R_SHORTCUTS = 176, R_SHORTCUT_AUTO = 180, R_SHORTCUT_MAP = 184;
-    private static final int R_VOLUME = 188, R_DRIVE_VOLUME = 200; // card, minus, plus
-    private static final int RECT_FLOATS = 212;
+    private static final int R_CLOCK = 180, R_SHORTCUTS = 184, R_SHORTCUT_AUTO = 188, R_SHORTCUT_MAP = 192;
+    private static final int R_VOLUME = 196, R_DRIVE_VOLUME = 208; // card, minus, plus
+    private static final int RECT_FLOATS = 220;
 
     private static final int CARD = 0xF21E1F21, CARD_INNER = 0xFF303236, TEXT_DIM = 0xFFB0B6BE;
     private static final int ACCENT = 0xFFD3ECF9, ON_ACCENT = 0xFF0B3A55;
 
     private static final int PAGE_COUNT = 2;
-    private static final int DOCK_COLS = 5;
+    private static final int DOCK_COLS = 6;
     private static final int DOCK_SLOTS = DOCK_COLS * 2; // shortcut row, then main row
 
     private static final int[] SOLID_SWATCHES = {
@@ -233,7 +233,7 @@ public final class LauncherView extends View {
                 Shader.TileMode.CLAMP);
 
         // Pre-baked gradients aligned to dock icon vertical span (zero per-frame allocs)
-        float dockIconTop = rects[R_DOCK + 1] + rects[R_DOCK + 3] * (isWallpaperSkin() ? 0.255f : 0.135f);
+        float dockIconTop = rects[R_DOCK + 1] + rects[R_DOCK + 3] * (isWallpaperSkin() ? 0.125f : 0.135f);
         float dockIconBot = dockIconTop + rects[R_DOCK + 3] * 0.49f;
         gearDockGrad = new LinearGradient(
                 0, dockIconTop, 0, Math.max(dockIconTop + 1f, dockIconBot),
@@ -519,7 +519,7 @@ public final class LauncherView extends View {
     }
 
     // -------------------------------------------------------------------------
-    // Driver-side rail (Screen Off, Recent Apps, App Grid, Vol+, Vol-)
+    // Driver-side rail (Vol+, Vol-, Microphone, App Grid, Screen Off)
     // -------------------------------------------------------------------------
 
     private void drawRail(Canvas canvas) {
@@ -578,26 +578,14 @@ public final class LauncherView extends View {
                 c.drawLine(cx, cy - pr * 1.12f, cx, cy - pr * 0.08f, strokePaint);
                 break;
             }
-            case 2: { // Overlapping Tilted Cards (Recent Apps, clean occlusion)
-                float ch = screenH * 0.052f;
-                float cw = screenH * 0.040f;
-                strokePaint.setStrokeWidth(Math.max(2.0f, screenH * 0.0038f));
-                // Front slanted card (left-lower)
-                pathTmp.reset();
-                pathTmp.moveTo(cx - cw * 0.44f, cy - ch * 0.36f);
-                pathTmp.lineTo(cx + cw * 0.04f, cy - ch * 0.12f);
-                pathTmp.lineTo(cx + cw * 0.04f, cy + ch * 0.48f);
-                pathTmp.lineTo(cx - cw * 0.44f, cy + ch * 0.22f);
-                pathTmp.close();
-                c.drawPath(pathTmp, strokePaint);
-                // Back slanted card (right-upper, occluded behind front card)
-                pathTmp.reset();
-                pathTmp.moveTo(cx - cw * 0.14f, cy - ch * 0.21f);
-                pathTmp.lineTo(cx - cw * 0.14f, cy - ch * 0.46f);
-                pathTmp.lineTo(cx + cw * 0.38f, cy - ch * 0.20f);
-                pathTmp.lineTo(cx + cw * 0.38f, cy + ch * 0.38f);
-                pathTmp.lineTo(cx + cw * 0.04f, cy + ch * 0.20f);
-                c.drawPath(pathTmp, strokePaint);
+            case 2: { // Microphone
+                float u = screenH * 0.0235f;
+                strokePaint.setStrokeWidth(Math.max(2.2f, screenH * 0.0044f));
+                c.drawRoundRect(cx - u * 0.40f, cy - u * 1.05f, cx + u * 0.40f, cy + u * 0.30f, u * 0.40f, u * 0.40f, fillPaint);
+                rTmp3.set(cx - u * 0.74f, cy - u * 0.85f, cx + u * 0.74f, cy + u * 0.63f);
+                c.drawArc(rTmp3, 0f, 180f, false, strokePaint);
+                c.drawLine(cx, cy + u * 0.63f, cx, cy + u * 1.05f, strokePaint);
+                c.drawLine(cx - u * 0.38f, cy + u * 1.05f, cx + u * 0.38f, cy + u * 1.05f, strokePaint);
                 break;
             }
             case 3: { // Pioneer Asymmetric App Drawer Grid
@@ -868,7 +856,7 @@ public final class LauncherView extends View {
                 setRect(rTmp, R_PAGE_DOTS + i * 4);
                 boolean active = i == iState[0];
                 fillPaint.setColor(active ? 0xFFFFFFFF : 0x66FFFFFF);
-                canvas.drawCircle(rTmp.centerX(), rTmp.centerY(), rTmp.height() * (active ? 0.075f : 0.058f), fillPaint);
+                canvas.drawCircle(rTmp.centerX(), rTmp.centerY(), rTmp.height() * (active ? 0.100f : 0.078f), fillPaint);
             }
         }
         drawDock(canvas);
@@ -1691,27 +1679,26 @@ public final class LauncherView extends View {
         drawDockRowDots(canvas, rowScroll);
         float dockLeft = rects[R_DOCK];
         for (int row = 0; row < DOCK_SLOTS / DOCK_COLS; row++) {
-            float offset = (row - rowScroll) * dockH;
-            if (Math.abs(offset) >= dockH) continue;
+            float offset = (row - rowScroll) * rects[R_DOCK + 2];
+            if (Math.abs(offset) >= rects[R_DOCK + 2]) continue;
             canvas.save();
             canvas.clipRect(dockLeft, dockTop, dockLeft + rects[R_DOCK + 2], dockBot);
-            canvas.translate(0f, offset);
+            canvas.translate(offset, 0f);
             drawDockRow(canvas, row, editMode);
             canvas.restore();
         }
     }
 
-    /** Two dots on the driver-side edge of the dock: which row is showing, and that it swipes up/down. */
+    /** Two dots under the buttons: which row is showing, and that the dock swipes sideways. */
     private void drawDockRowDots(Canvas canvas, float rowScroll) {
         setRect(rTmp, R_DOCK);
-        float inset = 13f * sc;
-        float x = iState[15] == 1 ? rTmp.right - inset : rTmp.left + inset;
-        float gap = 9f * sc;
+        float y = rTmp.bottom - (isWallpaperSkin() ? 7f : 6f) * sc;
+        float gap = 7f * sc;
         int active = Math.round(Math.max(0f, Math.min(1f, rowScroll)));
         fillPaint.setShader(null);
         for (int row = 0; row < DOCK_SLOTS / DOCK_COLS; row++) {
             fillPaint.setColor(row == active ? (isWallpaperSkin() ? 0xFFFFFFFF : 0xFF1AB2FF) : 0x70FFFFFF);
-            canvas.drawCircle(x, rTmp.centerY() + (row - 0.5f) * 2f * gap, (row == active ? 4.6f : 3.6f) * sc, fillPaint);
+            canvas.drawCircle(rTmp.centerX() + (row - 0.5f) * 2f * gap, y, (row == active ? 3.6f : 2.8f) * sc, fillPaint);
         }
     }
 
@@ -1721,9 +1708,9 @@ public final class LauncherView extends View {
             setRect(rTmp, R_DOCK_SLOTS + col * 4);
             float slotH = rTmp.height();
             boolean iconOnly = isWallpaperSkin();
-            float iconSz = iconOnly ? Math.min(slotH * 0.56f, rTmp.width() * 0.66f) : Math.min(slotH * 0.49f, rTmp.width() * 0.54f);
+            float iconSz = iconOnly ? Math.min(slotH * 0.66f, rTmp.width() * 0.66f) : Math.min(slotH * 0.49f, rTmp.width() * 0.54f);
             float ix = rTmp.centerX() - iconSz * 0.5f;
-            float iy = iconOnly ? rTmp.centerY() - iconSz * 0.5f : rTmp.top + slotH * 0.135f;
+            float iy = iconOnly ? rTmp.top + slotH * 0.125f : rTmp.top + slotH * 0.135f;
             rTmp2.set(ix, iy, ix + iconSz, iy + iconSz);
 
             String pkg = homePkgs[i];
@@ -1758,11 +1745,11 @@ public final class LauncherView extends View {
                         int sp = lbl.indexOf(' ');
                         CharSequence l1 = TextUtils.ellipsize(lbl.substring(0, sp), textPaint, maxLblW, TextUtils.TruncateAt.END);
                         CharSequence l2 = TextUtils.ellipsize(lbl.substring(sp + 1), textPaint, maxLblW, TextUtils.TruncateAt.END);
-                        canvas.drawText(l1, 0, l1.length(), rTmp.centerX(), rTmp.top + slotH * 0.78f, textPaint);
-                        canvas.drawText(l2, 0, l2.length(), rTmp.centerX(), rTmp.top + slotH * 0.925f, textPaint);
+                        canvas.drawText(l1, 0, l1.length(), rTmp.centerX(), rTmp.top + slotH * 0.75f, textPaint);
+                        canvas.drawText(l2, 0, l2.length(), rTmp.centerX(), rTmp.top + slotH * 0.88f, textPaint);
                     } else {
                         CharSequence ell = TextUtils.ellipsize(lbl, textPaint, maxLblW, TextUtils.TruncateAt.END);
-                        canvas.drawText(ell, 0, ell.length(), rTmp.centerX(), rTmp.top + slotH * 0.86f, textPaint);
+                        canvas.drawText(ell, 0, ell.length(), rTmp.centerX(), rTmp.top + slotH * 0.84f, textPaint);
                     }
                 }
 
@@ -1797,7 +1784,7 @@ public final class LauncherView extends View {
                 textPaint.setTextAlign(Paint.Align.CENTER);
                 textPaint.setColor(0x88DCE2EA);
                 textPaint.setTextSize(slotH * 0.165f);
-                if (!iconOnly) canvas.drawText("เพิ่มแอป", rTmp.centerX(), rTmp.top + slotH * 0.86f, textPaint);
+                if (!iconOnly) canvas.drawText("เพิ่มแอป", rTmp.centerX(), rTmp.top + slotH * 0.84f, textPaint);
             }
         }
     }
