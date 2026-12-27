@@ -90,8 +90,7 @@ public final class NativeBridge {
             boolean connected,
             String deviceName,
             int batteryPct,
-            int signalBars,
-            boolean phoneConnected);
+            int signalBars);
 
     public static native void nativeUpdateWifi(
             boolean enabled,

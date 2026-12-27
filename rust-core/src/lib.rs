@@ -172,8 +172,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateMedi
     let al = jstring_to_string(env, album);
     let p = jstring_to_string(env, pkg);
     with_engine(|e| {
-        e.media.title = if t.is_empty() { "No Media Playing".to_string() } else { t };
-        e.media.artist = if a.is_empty() { "Tap album art to open player".to_string() } else { a };
+        e.media.title = if t.is_empty() { "ยังไม่มีเพลงเล่น".to_string() } else { t };
+        e.media.artist = if a.is_empty() { al.clone() } else { a };
         e.media.album = al;
         e.media.package_name = p;
         e.media.is_playing = is_playing != JNI_FALSE;
@@ -228,7 +228,6 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateBlue
     device_name: jstring,
     battery_pct: jint,
     signal_bars: jint,
-    phone_connected: jboolean,
 ) {
     let name = jstring_to_string(env, device_name);
     with_engine(|e| {
@@ -239,7 +238,6 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateBlue
             battery_pct,
             signal_bars,
         );
-        e.update_phone_connected(phone_connected != JNI_FALSE);
     });
 }
 
@@ -369,7 +367,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         push_rect(&mut v, l.prev_page_btn); // 44
         push_rect(&mut v, l.page_counter_rect); // 48
         push_rect(&mut v, l.next_page_btn); // 52
-        push_rect(&mut v, l.aa_card); // 56
+        push_rect(&mut v, l.drive_speed_card); // 56
         push_rect(&mut v, l.media_card); // 60
         push_rect(&mut v, l.album_art); // 64
         push_rect(&mut v, l.media_progress); // 68
@@ -381,13 +379,14 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         push_rect(&mut v, l.home_dock_bg); // 92
         l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 96..116
         l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 116..136
-        push_rect(&mut v, l.speedo_card); // 136
+        push_rect(&mut v, l.map_card); // 136
         push_rect(&mut v, l.drive_info_card); // 140
         push_rect(&mut v, l.heading_card); // 144
         push_rect(&mut v, l.map_launch_btn); // 148
         push_rect(&mut v, l.modal_panel); // 152
         push_rect(&mut v, l.modal_close_btn); // 156
         push_rect(&mut v, l.modal_content); // 160..164
+        push_rect(&mut v, l.media_open_btn); // 164..168
         v
     });
     write_float_array(env, out_arr, &buf)
@@ -403,9 +402,10 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [5] toast_timer
 ///   [6] volume_osd_timer
 ///   [7] app_grid_cell_height
+///   [8] dock row scroll (0.0 = shortcuts, 1.0 = main buttons)
 /// out_ints (36):
 ///   [0] target_page (0..1)
-///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=PickerAndroidAuto, 5=PickerDsp, 6=PickerMap)
+///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=unused, 5=PickerDsp, 6=PickerMap)
 ///   [2] picker_slot_index (-1 if N/A)
 ///   [3] edit_mode (0/1)
 ///   [4] pressed_sidebar (-1..4)
@@ -417,10 +417,10 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [10] bt_enabled (0/1)
 ///   [11] bt_connected (0/1)
 ///   [12] bt_battery_pct (-1..100)
-///   [13] phone_connected (0/1)
+///   [13] unused (0)
 ///   [14] gps_has_fix (0/1)
 ///   [15] driver_right (0/1)
-///   [16] auto_launch_map (0/1)
+///   [16] unused (0)
 ///   [17] use_24h (0/1)
 ///   [18] use_celsius (0/1)
 ///   [19] volume_pct (0..100)
@@ -429,7 +429,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [27] wifi_level (-1..4)
 ///   [28] app_grid_cols
 ///   [29] picker_extra_count
-///   [30] home_slot_count (0..5)
+///   [30] home_slot_count (0..10)
 ///   [31] bt_signal_bars (-1..4)
 ///   [32] screen_off, [33] media_seeking, [34] media position (s), [35] media duration (s)
 #[no_mangle]
@@ -449,13 +449,13 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             e.toast_timer,
             e.volume_osd_timer,
             e.app_grid_cell_height(),
+            e.dock_pager.scroll_x,
         ];
         let (ov_code, picker_slot) = match e.overlay {
             Overlay::None => (0, -1),
             Overlay::Settings => (1, -1),
             Overlay::AppDrawer => (2, -1),
             Overlay::AppPicker(PickerTarget::HomeSlot(s)) => (3, s as i32),
-            Overlay::AppPicker(PickerTarget::AndroidAuto) => (4, -1),
             Overlay::AppPicker(PickerTarget::DspApp) => (5, -1),
             Overlay::AppPicker(PickerTarget::MapApp) => (6, -1),
         };
@@ -481,10 +481,10 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             if e.bluetooth.enabled { 1 } else { 0 },
             if e.bluetooth.connected { 1 } else { 0 },
             e.bluetooth.battery_pct,
-            if e.phone_connected { 1 } else { 0 },
+            0,
             if e.gps.has_fix { 1 } else { 0 },
             if e.config.driver_right { 1 } else { 0 },
-            if e.config.auto_launch_map { 1 } else { 0 },
+            0,
             if e.config.use_24h { 1 } else { 0 },
             if e.config.use_celsius { 1 } else { 0 },
             e.volume_pct,
@@ -535,13 +535,13 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetSetting
 
 /// Returns dynamic text snapshot separated by '\n' so Java never makes 20 separate JNI string calls.
 /// Lines:
-///   0: aa_package
+///   0: media_package
 ///   1: media_title
 ///   2: media_artist
 ///   3: media_album
 ///   4: weather_location
 ///   5: bt_device_name
-///   6: aa_label
+///   6: unused
 ///   7: bg_image_path
 ///   8: dsp_package
 ///   9: dsp_label
@@ -549,7 +549,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetSetting
 ///  11: map_label
 ///  12: gps_coords
 ///  13: toast_msg
-///  14..19: home_slots[0..5] ("pkg\tlabel" or "")
+///  14..24: home_slots[0..10], shortcut row then main row ("pkg\tlabel" or "")
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStringsSnapshot(
     env: *mut JNIEnv,
@@ -562,13 +562,13 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStrings
             out.push_str(&clean(val));
             out.push('\n');
         };
-        push(&mut out, &e.config.aa_package);
+        push(&mut out, &e.media.package_name);
         push(&mut out, &e.media.title);
         push(&mut out, &e.media.artist);
         push(&mut out, &e.media.album);
         push(&mut out, &e.weather.location);
         push(&mut out, &e.bluetooth.device_name);
-        push(&mut out, &e.config.aa_label);
+        push(&mut out, "");
         push(&mut out, &e.config.bg_image_path);
         push(&mut out, &e.config.dsp_package);
         push(
@@ -653,7 +653,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeRenderBack
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AppSlot, BgMode, LauncherConfig, MAX_HOME_SLOTS};
+    use crate::config::{AppSlot, BgMode, LauncherConfig, DOCK_COLS, MAX_HOME_SLOTS};
     use crate::dsp_matcher::{detect_best_dsp_app, detect_best_map_app, InstalledApp};
 
     const SCREENS: [(f32, f32, f32); 7] = [
@@ -690,93 +690,50 @@ mod tests {
     fn test_controls_sit_on_driver_side_and_never_overlap() {
         for (w, h, d) in SCREENS {
             for driver_right in [true, false] {
-                for phone_connected in [true, false] {
-                    let l = layout::Layout::compute(
-                        w,
-                        h,
-                        d,
-                        layout::LayoutOptions { driver_right, phone_connected },
-                    );
-                    let ctx = format!("{w}x{h} right={driver_right} phone={phone_connected}");
-                    let page1 = [l.aa_card, l.media_card, l.info_card, l.speed_card, l.home_dock_bg];
-                    let page2 = [l.speedo_card, l.drive_info_card, l.heading_card, l.map_launch_btn];
-                    let media = [
-                        l.album_art, l.media_progress, l.media_prev_btn, l.media_play_btn, l.media_next_btn,
-                    ];
-                    for group in [&page1[..], &page2[..], &media[..]] {
-                        for (i, a) in group.iter().enumerate() {
-                            assert!(a.w > 0.0 && a.h > 0.0, "{ctx}: empty rect {i}");
-                            for b in &group[i + 1..] {
-                                let apart = a.right() <= b.x + 0.5
-                                    || b.right() <= a.x + 0.5
-                                    || a.bottom() <= b.y + 0.5
-                                    || b.bottom() <= a.y + 0.5;
-                                assert!(apart, "{ctx}: {a:?} overlaps {b:?}");
-                            }
+                let l = layout::Layout::compute(
+                    w,
+                    h,
+                    d,
+                    layout::LayoutOptions { driver_right },
+                );
+                let ctx = format!("{w}x{h} right={driver_right}");
+                let page1 = [l.media_card, l.info_card, l.speed_card, l.home_dock_bg];
+                let page2 = [l.map_card, l.drive_info_card, l.drive_speed_card, l.heading_card, l.map_launch_btn];
+                let media = [
+                    l.album_art, l.media_progress, l.media_prev_btn, l.media_play_btn, l.media_next_btn, l.media_open_btn,
+                ];
+                for group in [&page1[..], &page2[..], &media[..]] {
+                    for (i, a) in group.iter().enumerate() {
+                        assert!(a.w > 0.0 && a.h > 0.0, "{ctx}: empty rect {i}");
+                        for b in &group[i + 1..] {
+                            let apart = a.right() <= b.x + 0.5
+                                || b.right() <= a.x + 0.5
+                                || a.bottom() <= b.y + 0.5
+                                || b.bottom() <= a.y + 0.5;
+                            assert!(apart, "{ctx}: {a:?} overlaps {b:?}");
                         }
                     }
-                    for r in page1.iter().chain(&page2) {
-                        let v = l.page_viewport;
-                        assert!(r.x >= v.x - 0.5 && r.right() <= v.right() + 0.5, "{ctx}: {r:?}");
-                        assert!(r.y >= v.y - 0.5 && r.bottom() <= v.bottom() + 0.5, "{ctx}: {r:?}");
-                    }
-                    for r in media {
-                        let c = l.media_card;
-                        assert!(r.x >= c.x && r.right() <= c.right(), "{ctx}: {r:?} outside media card");
-                        assert!(r.y >= c.y && r.bottom() <= c.bottom(), "{ctx}: {r:?} outside media card");
-                    }
-                    // Controls are nearer to the driver than the read-only cards
-                    let nearer = |a: Rect, b: Rect| if driver_right { a.x > b.x } else { a.x < b.x };
-                    assert!(nearer(l.sidebar, l.page_viewport), "{ctx}: rail");
-                    assert!(nearer(l.aa_card, l.info_card), "{ctx}: android auto");
-                    assert!(nearer(l.media_card, l.speed_card), "{ctx}: media");
-                    assert!(nearer(l.map_launch_btn, l.speedo_card), "{ctx}: map button");
-                    assert!(nearer(l.next_page_btn, l.page_dots[0]), "{ctx}: page arrows");
-                    // The dock never mirrors
-                    assert!(l.home_slots[0].x < l.home_slots[4].x, "{ctx}: dock order");
                 }
+                for r in page1.iter().chain(&page2) {
+                    let v = l.page_viewport;
+                    assert!(r.x >= v.x - 0.5 && r.right() <= v.right() + 0.5, "{ctx}: {r:?}");
+                    assert!(r.y >= v.y - 0.5 && r.bottom() <= v.bottom() + 0.5, "{ctx}: {r:?}");
+                }
+                for r in media {
+                    let c = l.media_card;
+                    assert!(r.x >= c.x && r.right() <= c.right(), "{ctx}: {r:?} outside media card");
+                    assert!(r.y >= c.y && r.bottom() <= c.bottom(), "{ctx}: {r:?} outside media card");
+                }
+                // Controls are nearer to the driver than the read-only cards
+                let nearer = |a: Rect, b: Rect| if driver_right { a.x > b.x } else { a.x < b.x };
+                assert!(nearer(l.sidebar, l.page_viewport), "{ctx}: rail");
+                assert!(nearer(l.media_card, l.speed_card), "{ctx}: media");
+                assert!(nearer(l.map_launch_btn, l.map_card), "{ctx}: map button");
+                assert!(nearer(l.next_page_btn, l.page_dots[0]), "{ctx}: page arrows");
+                // The dock never mirrors
+                assert!(l.home_slots[0].x < l.home_slots[4].x, "{ctx}: dock order");
             }
         }
-    }
-
-    #[test]
-    fn test_phone_connection_grows_android_auto_in_place() {
-        let mut engine = LauncherEngine::new(String::new());
-        engine.resize(1280.0, 720.0, 1.5);
-        let (before, rev) = (engine.layout.aa_card, engine.layout_rev);
-
-        engine.update_phone_connected(true);
-        let after = engine.layout.aa_card;
-        assert!(after.h > before.h * 1.4);
-        assert_eq!((after.x, after.y, after.w), (before.x, before.y, before.w));
-        assert_ne!(engine.layout_rev, rev);
-
-        let rev = engine.layout_rev;
-        engine.update_phone_connected(true);
-        assert_eq!(engine.layout_rev, rev, "no change must not trigger a relayout");
-    }
-
-    #[test]
-    fn test_android_auto_opens_receiver_or_asks() {
-        let mut engine = LauncherEngine::new(String::new());
-        engine.resize(1280.0, 720.0, 1.5);
-        // The phone-side Google app and the map app must never be opened instead
-        engine.set_installed_apps(vec![
-            app("com.google.android.projection.gearhead", "Android Auto"),
-            app("com.google.android.apps.maps", "Maps"),
-        ]);
-        while engine.pop_action().is_some() {}
-        let card = engine.layout.aa_card;
-        tap(&mut engine, card);
-        assert!(engine.pop_action().is_none());
-        assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::AndroidAuto));
-
-        engine.overlay = Overlay::None;
-        engine.set_installed_apps(vec![app("com.zjinnova.zlink", "ZLINK5"), app("com.waze", "Waze")]);
-        tap(&mut engine, card);
-        let act = engine.pop_action().unwrap();
-        assert_eq!(act.kind, state::action_kind::LAUNCH_PACKAGE);
-        assert_eq!(act.arg, "com.zjinnova.zlink");
     }
 
     #[test]
@@ -791,15 +748,16 @@ mod tests {
         ]);
         while engine.pop_action().is_some() {}
         let labels: Vec<&str> =
-            engine.config.home_slots.iter().map(|s| s.as_ref().unwrap().label.as_str()).collect();
+            engine.config.home_slots[DOCK_COLS..].iter().map(|s| s.as_ref().unwrap().label.as_str()).collect();
         assert_eq!(labels, ["วิทยุ", "เพลง USB", "แผนที่", "เสียงของจอ", "ตั้งค่า"]);
 
         let slots = engine.layout.home_slots;
+        engine.dock_pager.jump_immediate(1);
         tap(&mut engine, slots[0]);
         assert_eq!(engine.pop_action().unwrap().arg, "com.syu.radio");
         // Spotify is not the USB player, so the button asks which app to use
         tap(&mut engine, slots[1]);
-        assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::HomeSlot(1)));
+        assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::HomeSlot(DOCK_COLS + 1)));
         engine.overlay = Overlay::None;
         tap(&mut engine, slots[2]);
         let act = engine.pop_action().unwrap();
@@ -811,7 +769,7 @@ mod tests {
         assert_eq!(engine.overlay, Overlay::Settings);
         engine.overlay = Overlay::None;
 
-        // Page 2 is the last page and never opens anything by itself with default settings
+        // Page 2 is the last page and never opens anything by itself
         engine.pager.snap_to(2);
         assert_eq!(engine.pager.target_page, 1);
         for _ in 0..100 {
@@ -847,7 +805,7 @@ mod tests {
         engine.config = LauncherConfig::deserialize(old);
         assert!(engine.config.driver_right);
         engine.set_installed_apps(vec![]);
-        assert_eq!(engine.config.home_slots[4].as_ref().unwrap().label, "ตั้งค่า");
+        assert_eq!(engine.config.home_slots[DOCK_COLS + 4].as_ref().unwrap().label, "ตั้งค่า");
         assert_eq!(engine.config.bg_mode, BgMode::MidnightBlue, "other settings survive");
         assert!(!engine.config.use_24h);
 
@@ -858,13 +816,94 @@ mod tests {
         assert_eq!(engine.config.home_slots[0].as_ref().unwrap().package_name, "com.my.app");
     }
 
+    fn swipe(engine: &mut LauncherEngine, from: (f32, f32), to: (f32, f32)) {
+        engine.on_touch(0, from.0, from.1, 20_000);
+        for i in 1..=5 {
+            let f = i as f32 / 5.0;
+            let (x, y) = (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f);
+            engine.on_touch(1, x, y, 20_000 + i * 16);
+        }
+        engine.on_touch(2, to.0, to.1, 20_090);
+        for i in 0..100 {
+            engine.tick(0.02, 20_100 + i * 20);
+        }
+    }
+
+    #[test]
+    fn test_dock_swipes_between_shortcuts_and_main_row() {
+        for &(w, h, d) in &SCREENS {
+            let mut engine = LauncherEngine::new(String::new());
+            engine.resize(w, h, d);
+            engine.set_installed_apps(vec![app("com.waze", "Waze")]);
+            while engine.pop_action().is_some() {}
+            let dock = engine.layout.home_dock_bg;
+            let first = engine.layout.home_slots[0];
+            let last = engine.layout.home_slots[4];
+
+            // Shortcut row comes first; an empty button asks for an app and then opens it
+            tap(&mut engine, first);
+            assert_eq!(engine.overlay, Overlay::AppPicker(PickerTarget::HomeSlot(0)));
+            engine.overlay = Overlay::None;
+            engine.config.home_slots[0] = Some(AppSlot::new("com.waze", "Waze"));
+            tap(&mut engine, first);
+            assert_eq!(engine.pop_action().unwrap().arg, "com.waze");
+
+            // Swipe up shows the main row without pressing anything, and stops there
+            let up = ((first.cx(), dock.bottom() - 4.0), (first.cx(), dock.y - dock.h * 0.3));
+            for _ in 0..2 {
+                swipe(&mut engine, up.0, up.1);
+                assert_eq!((engine.dock_pager.target_page, engine.pager.target_page), (1, 0));
+                assert!(engine.dock_pager.is_settled());
+                assert!(engine.pop_action().is_none());
+            }
+            tap(&mut engine, last);
+            assert_eq!(engine.overlay, Overlay::Settings);
+            engine.overlay = Overlay::None;
+
+            swipe(&mut engine, up.1, up.0);
+            assert_eq!(engine.dock_pager.target_page, 1, "a swipe starting above the dock is not a dock swipe");
+            engine.overlay = Overlay::None;
+            while engine.pop_action().is_some() {}
+            swipe(&mut engine, (first.cx(), dock.y + 4.0), (first.cx(), dock.bottom()));
+            assert_eq!(engine.dock_pager.target_page, 0);
+
+            // Sideways on the dock still changes page, and Home returns to the shortcut row
+            engine.dock_pager.jump_immediate(1);
+            swipe(&mut engine, (dock.cx(), dock.cy()), (dock.cx() - w * 0.3, dock.cy()));
+            assert_eq!((engine.pager.target_page, engine.dock_pager.target_page), (1, 1));
+            engine.on_home_pressed();
+            assert_eq!((engine.pager.target_page, engine.dock_pager.target_page), (0, 0));
+        }
+    }
+
+    #[test]
+    fn test_one_row_dock_moves_to_main_row_and_reset_keeps_shortcuts() {
+        let old = "initialized=1\ndock_version=2\nhome_0=com.my.radio||วิทยุ\nhome_4=internal://settings||ตั้งค่า\n";
+        let mut cfg = LauncherConfig::deserialize(old);
+        for _ in 0..2 {
+            assert!(cfg.home_slots[..DOCK_COLS].iter().all(|s| s.is_none()));
+            assert_eq!(cfg.home_slots[DOCK_COLS].as_ref().unwrap().package_name, "com.my.radio");
+            assert_eq!(cfg.home_slots[DOCK_COLS + 4].as_ref().unwrap().label, "ตั้งค่า");
+            cfg = LauncherConfig::deserialize(&cfg.serialize());
+        }
+
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1024.0, 600.0, 1.0);
+        engine.config = cfg;
+        engine.set_installed_apps(vec![]);
+        engine.config.home_slots[2] = Some(AppSlot::new("com.my.app", "Mine"));
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::RESET_GRIDS);
+        assert_eq!(engine.config.home_slots[2].as_ref().unwrap().package_name, "com.my.app");
+        assert_eq!(engine.config.home_slots[DOCK_COLS].as_ref().unwrap().package_name, "internal://radio");
+    }
+
     #[test]
     fn test_first_launch_default_is_pure_black() {
         let cfg = LauncherConfig::default();
         assert_eq!(cfg.bg_mode, BgMode::PureBlack);
         assert_eq!(cfg.bg_solid_color, 0xFF000000);
         assert!(cfg.driver_right, "Thailand drives on the left, wheel on the right");
-        assert!(!cfg.auto_launch_map);
     }
 
     #[test]
@@ -960,8 +999,8 @@ mod tests {
         engine.resize(1575.0, 836.0, 2.0);
         while engine.pop_action().is_some() {}
 
-        // Tap left rail[0] (Screen Off) -> activates blackout mode & emits SET_SCREEN_OFF("1")
-        let r0 = engine.layout.sidebar_items[0];
+        // Tap rail[4] (Screen Off) -> activates blackout mode & emits SET_SCREEN_OFF("1")
+        let r0 = engine.layout.sidebar_items[4];
         engine.on_touch(0, r0.cx(), r0.cy(), 100);
         engine.on_touch(2, r0.cx(), r0.cy(), 150);
         assert!(engine.screen_off, "Expected screen_off to be active");
@@ -981,20 +1020,27 @@ mod tests {
         assert_eq!(wake_act.arg, "0");
         assert!(engine.pop_action().is_none(), "Wake tap must not trigger underlying dock slot");
 
-        // Tap left rail[2] (App Drawer) -> opens AppDrawer overlay
-        let r2 = engine.layout.sidebar_items[2];
+        // Tap rail[3] (App Drawer) -> opens AppDrawer overlay
+        let r2 = engine.layout.sidebar_items[3];
         engine.on_touch(0, r2.cx(), r2.cy(), 300);
         engine.on_touch(2, r2.cx(), r2.cy(), 350);
         assert_eq!(engine.overlay, Overlay::AppDrawer);
 
-        // Tap left rail[1] (Recent Apps) -> closes overlay, stays on Page 1, and emits OPEN_RECENTS
-        let r1 = engine.layout.sidebar_items[1];
+        // Tap rail[2] (Recent Apps) -> closes overlay, stays on Page 1, and emits OPEN_RECENTS
+        let r1 = engine.layout.sidebar_items[2];
         engine.on_touch(0, r1.cx(), r1.cy(), 400);
         engine.on_touch(2, r1.cx(), r1.cy(), 450);
         assert_eq!(engine.overlay, Overlay::None);
         assert_eq!(engine.pager.target_page, 0);
         let recents_act = engine.pop_action().expect("Expected OPEN_RECENTS action");
         assert_eq!(recents_act.kind, state::action_kind::OPEN_RECENTS);
+
+        // Volume + and - are the two top buttons
+        for (i, kind) in [(0, state::action_kind::VOLUME_UP), (1, state::action_kind::VOLUME_DOWN)] {
+            let r = engine.layout.sidebar_items[i];
+            tap(&mut engine, r);
+            assert_eq!(engine.pop_action().unwrap().kind, kind);
+        }
 
     }
 
@@ -1076,7 +1122,7 @@ mod tests {
     }
 
     #[test]
-    fn test_media_open_app_only_on_album_art_tap() {
+    fn test_media_open_app_only_on_art_or_open_button() {
         for &(w, h, d) in &[
             (1024.0_f32, 600.0_f32, 1.0_f32),
             (1575.0, 836.0, 2.0),
@@ -1105,6 +1151,14 @@ mod tests {
             assert_eq!(act.arg, "com.spotify.music");
             assert!(engine.pop_action().is_none());
 
+            // The open button does the same, including just outside it in the card corner
+            let open = engine.layout.media_open_btn;
+            for (x, y) in [(open.cx(), open.cy()), (open.right() + 2.0, open.y - 2.0)] {
+                engine.on_touch(0, x, y, 160);
+                engine.on_touch(2, x, y, 180);
+                assert_eq!(engine.pop_action().unwrap().kind, state::action_kind::OPEN_MEDIA_APP);
+            }
+
             // 2. Tapping song title / metadata region inside media_card must NOT open music app
             let title_x = prog.cx();
             let title_y = card.y + card.h * 0.30;
@@ -1120,7 +1174,7 @@ mod tests {
 
             // 3. Tapping empty space below album art inside media_card must NOT open music app
             let below_art_x = art.cx();
-            let below_art_y = (art.bottom() + card.bottom()) * 0.5;
+            let below_art_y = (art.bottom() + prev.y) * 0.5;
             assert!(card.contains(below_art_x, below_art_y) && !art.contains(below_art_x, below_art_y));
             engine.on_touch(0, below_art_x, below_art_y, 300);
             engine.on_touch(2, below_art_x, below_art_y, 340);
@@ -1233,7 +1287,7 @@ mod tests {
             engine.resize(w, h, d);
             let c = engine.layout.modal_content;
             let (items, total_h) = engine.compute_settings_layout();
-            assert_eq!(items.len(), 26, "{}x{}: expected 26 settings controls", w, h);
+            assert_eq!(items.len(), 24, "{}x{}: expected 24 settings controls", w, h);
 
             // Must fill modal_content cleanly (~88%-100% of modal height) with zero giant bottom dead void!
             let fill_ratio = total_h / c.h;
@@ -1251,12 +1305,12 @@ mod tests {
             let bg0 = items.iter().find(|i| i.id == state::settings_id::BG_BLACK).unwrap().rect;
             let sw0 = items.iter().find(|i| i.id == state::settings_id::SWATCH_BASE).unwrap().rect;
             let side = items.iter().find(|i| i.id == state::settings_id::DRIVER_SIDE).unwrap().rect;
-            let auto_map = items.iter().find(|i| i.id == state::settings_id::TOGGLE_AUTO_MAP).unwrap().rect;
+            let wifi = items.iter().find(|i| i.id == state::settings_id::WIFI_SETTINGS).unwrap().rect;
             let edit_home = items.iter().find(|i| i.id == state::settings_id::EDIT_HOME_GRID).unwrap().rect;
 
             assert!(bg0.y - c.y >= c.h * 0.05, "{}x{}: section 1 header gap too tight", w, h);
             assert!(side.y - sw0.bottom() >= c.h * 0.075, "{}x{}: section 2 header gap too tight", w, h);
-            assert!(edit_home.y - auto_map.bottom() >= c.h * 0.075, "{}x{}: section 3 header gap too tight", w, h);
+            assert!(edit_home.y - wifi.bottom() >= c.h * 0.075, "{}x{}: section 3 header gap too tight", w, h);
             assert!(bg0.h >= c.h * 0.16, "{}x{}: theme card height {} crushed on high-res", w, h, bg0.h);
             assert!(side.h >= c.h * 0.085, "{}x{}: action row height {} crushed on high-res", w, h, side.h);
 

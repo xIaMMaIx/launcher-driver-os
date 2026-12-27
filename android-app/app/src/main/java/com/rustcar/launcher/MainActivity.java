@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,6 +31,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     private static final int REQ_PERMISSIONS = 402;
 
     private LauncherView launcherView;
+    private MapPane mapPane;
     private SystemBridge systemBridge;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean receiversRegistered = false;
@@ -74,7 +76,17 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
         systemBridge = new SystemBridge(this, this);
         launcherView = new LauncherView(this, systemBridge, this::dispatchRustAction);
-        setContentView(launcherView);
+        mapPane = new MapPane(this, systemBridge::getLastGpsFix,
+                () -> systemBridge.launchMapApp(launcherView.getMapPackage()));
+        LauncherView.FloatingLayer floating = new LauncherView.FloatingLayer(launcherView);
+        launcherView.attachLayers(mapPane, floating);
+        CarNotificationListener.setNavigationCallback(
+                info -> handler.post(() -> mapPane.setNavigation(info)));
+        FrameLayout root = new FrameLayout(this);
+        root.addView(launcherView);
+        root.addView(mapPane);
+        root.addView(floating);
+        setContentView(root);
 
         registerSystemReceivers();
         systemBridge.start();
@@ -100,6 +112,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         if (systemBridge != null) {
             systemBridge.resume();
         }
+        if (mapPane != null) mapPane.onActivityResumed(true);
         handler.removeCallbacks(clockTicker);
         handler.post(clockTicker);
         if (launcherView != null) {
@@ -112,6 +125,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     @Override
     protected void onPause() {
         super.onPause();
+        if (mapPane != null) mapPane.onActivityResumed(false);
         handler.removeCallbacks(clockTicker);
         if (systemBridge != null) {
             systemBridge.pause();
@@ -119,8 +133,16 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (mapPane != null) mapPane.onTrimMemory(level);
+    }
+
+    @Override
     protected void onDestroy() {
+        CarNotificationListener.setNavigationCallback(null);
         handler.removeCallbacksAndMessages(null);
+        if (mapPane != null) mapPane.release();
         unregisterSystemReceivers();
         if (systemBridge != null) {
             systemBridge.destroy();

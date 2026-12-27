@@ -3,13 +3,14 @@ package com.rustcar.launcher;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothHeadset;
 import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
+import android.util.Log;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -73,7 +74,9 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Android 7.1 (API 25) – Android 16 (API 36) Hardware & OS Bridge.
@@ -102,8 +105,14 @@ public final class SystemBridge {
 
     private final Context appCtx;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
-    private final ExecutorService iconExec = Executors.newFixedThreadPool(2);
+    /** Callbacks can still arrive after destroy(); their work is dropped instead of crashing the app. */
+    private static ExecutorService newExecutor(int threads) {
+        return new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
+                new LinkedBlockingQueue<>(), new ThreadPoolExecutor.DiscardPolicy());
+    }
+
+    private final ExecutorService bgExec = newExecutor(1);
+    private final ExecutorService iconExec = newExecutor(2);
     private final UpdateListener listener;
 
     private final AudioManager audioManager;
@@ -295,6 +304,10 @@ public final class SystemBridge {
                 btHeadsetProxy = proxy;
             } else if (profile == BluetoothProfile.A2DP) {
                 btA2dpProxy = proxy;
+            }
+            if (bgExec.isShutdown()) { // connected after destroy(): do not leak the proxy
+                closeBluetoothProfiles();
+                return;
             }
             refreshBluetoothAsync();
         }
@@ -859,7 +872,37 @@ public final class SystemBridge {
     // Volume
     // -------------------------------------------------------------------------
 
+    private int nwdVolumeTarget;
+    private long nwdVolumeTargetAtMs;
+
+    /**
+     * NWD head units (K2401, ...) disable adjustStreamVolume: the amplifier is driven by the MCU, and
+     * their setting service takes an absolute level by broadcast. It also shows its own volume bar.
+     *
+     * @return false when this is not such a unit
+     */
+    private boolean adjustNwdVolume(boolean up) {
+        ContentResolver cr = appCtx.getContentResolver();
+        int max = Settings.System.getInt(cr, "mcu_max_volume", 0);
+        int current = Settings.System.getInt(cr, "mcu_system_volume", -1);
+        if (max <= 0 || current < 0) return false;
+
+        // The stored level lags a moment behind, so quick taps continue from the last request
+        long now = SystemClock.elapsedRealtime();
+        if (nwdVolumeTargetAtMs != 0L && now - nwdVolumeTargetAtMs < 700L) current = nwdVolumeTarget;
+        nwdVolumeTarget = Math.max(0, Math.min(max, current + (up ? 1 : -1)));
+        nwdVolumeTargetAtMs = now;
+        appCtx.sendBroadcast(new Intent("com.nwd.action.ACTION_REQUEST_SET_SYSTEM_VOLUME")
+                .putExtra("extra_volume", nwdVolumeTarget));
+        return true;
+    }
+
     public void adjustVolume(boolean up) {
+        try {
+            if (adjustNwdVolume(up)) return;
+        } catch (Throwable t) {
+            Log.w("SystemBridge", "NWD volume request failed", t);
+        }
         if (audioManager == null) return;
         try {
             audioManager.adjustStreamVolume(
@@ -1629,14 +1672,14 @@ public final class SystemBridge {
         bgExec.execute(() -> {
             try {
                 if (!hasBluetoothConnectPermission()) {
-                    NativeBridge.nativeUpdateBluetooth(true, false, "", -1, -1, false);
+                    NativeBridge.nativeUpdateBluetooth(true, false, "", -1, -1);
                     mainHandler.post(listener::onSystemStateUpdated);
                     return;
                 }
                 initBluetoothProfiles();
                 BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
                 if (adapter == null) {
-                    NativeBridge.nativeUpdateBluetooth(false, false, "", -1, -1, false);
+                    NativeBridge.nativeUpdateBluetooth(false, false, "", -1, -1);
                     mainHandler.post(listener::onSystemStateUpdated);
                     return;
                 }
@@ -1709,24 +1752,10 @@ public final class SystemBridge {
                 }
 
                 NativeBridge.nativeUpdateBluetooth(
-                        enabled, connected, devName, batPct, sigBars, enabled && isPhoneConnected(adapter));
+                        enabled, connected, devName, batPct, sigBars);
                 mainHandler.post(listener::onSystemStateUpdated);
             } catch (Throwable ignored) {}
         });
-    }
-
-    /** True only for a paired phone; a connected speaker or headset does not count. */
-    @SuppressLint("MissingPermission")
-    private static boolean isPhoneConnected(BluetoothAdapter adapter) {
-        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-        if (bonded == null) return false;
-        for (BluetoothDevice d : bonded) {
-            BluetoothClass cls = d.getBluetoothClass();
-            if (cls != null && cls.getMajorDeviceClass() == BluetoothClass.Device.Major.PHONE && isDeviceConnected(d)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isDeviceConnected(BluetoothDevice device) {
@@ -2154,6 +2183,11 @@ public final class SystemBridge {
     /** Wall-clock time the displayed weather was fetched, or 0 when there is none. */
     public long getWeatherUpdatedMs() {
         return weatherUpdatedMs;
+    }
+
+    /** Last GPS position as {latitude, longitude}, or null before the first fix. */
+    public double[] getLastGpsFix() {
+        return hasGpsCoords ? new double[]{lastLat, lastLon} : null;
     }
 
     private String resolveCityName(double lat, double lon) {

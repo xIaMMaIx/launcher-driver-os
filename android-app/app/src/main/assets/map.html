@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #14181e; }
+  iframe { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none;
+    /* The embedded map has no dark style: invert the light one, then turn the hues back */
+    filter: invert(0.92) hue-rotate(180deg) brightness(0.95) contrast(0.92); }
+  iframe.on { opacity: 1; pointer-events: auto; }
+  #car { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; display: none; pointer-events: none; z-index: 2; }
+</style>
+</head>
+<body>
+<div id="car"><svg viewBox="-22 -22 44 44">
+  <circle r="19" fill="#1a73e8" stroke="#fff" stroke-width="3"/>
+  <path id="arrow" d="M0-11 L8 9 L0 4.5 L-8 9 Z" fill="#fff"/>
+</svg></div>
+<script>
+// Google's embedded map cannot be moved from outside, so the car is drawn on top of it and the
+// map is loaded again around the car when it gets near the edge. The new map loads hidden behind
+// the old one and is swapped in when ready.
+var ZOOM = 16, RECENTER_AFTER_MS = 30000, MIN_LOAD_GAP_MS = 4000, LOAD_TIMEOUT_MS = 20000, SETTLE_MS = 700;
+var car = document.getElementById('car'), arrow = document.getElementById('arrow');
+var shown = null;    // {frame, lat, lon} of the visible map
+var pending = null;  // the same for the one still loading
+var fix = null;      // {lat, lon, deg}
+var touchedAt = 0, lastLoad = 0;
+
+function world(lat, lon) { // Web Mercator position in CSS pixels at ZOOM
+  var size = 256 * Math.pow(2, ZOOM), s = Math.sin(lat * Math.PI / 180);
+  return { x: (lon + 180) / 360 * size, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * size };
+}
+
+function load(lat, lon) {
+  drop();
+  lastLoad = Date.now();
+  var f = document.createElement('iframe'), p = { frame: f, lat: lat, lon: lon };
+  pending = p;
+  f.onload = function () { setTimeout(function () { if (pending === p) swap(); }, SETTLE_MS); };
+  f.src = 'https://maps.google.com/maps?ll=' + lat.toFixed(6) + ',' + lon.toFixed(6) + '&z=' + ZOOM + '&hl=th&output=embed';
+  document.body.insertBefore(f, car);
+}
+
+function swap() {
+  var old = shown;
+  shown = pending;
+  pending = null;
+  touchedAt = 0;
+  shown.frame.className = 'on';
+  if (old) old.frame.remove();
+  place();
+}
+
+function drop() {
+  if (pending) pending.frame.remove();
+  pending = null;
+}
+
+/** Called by the app when a map request fails. Returns true if an older map is still showing. */
+function loadFailed() { drop(); return !!shown; }
+
+/** Called by the app when the driver touches the map: leave it alone for a while. */
+function touched() { touchedAt = Date.now(); car.style.display = 'none'; }
+
+function setFix(lat, lon, deg) { fix = { lat: lat, lon: lon, deg: deg }; place(); }
+
+function place() {
+  if (!shown || !fix) return;
+  var now = Date.now(), away = touchedAt > 0;
+  if (away && now - touchedAt < RECENTER_AFTER_MS) return;
+  var a = world(shown.lat, shown.lon), b = world(fix.lat, fix.lon), dx = b.x - a.x, dy = b.y - a.y;
+  if (!away) {
+    car.style.display = 'block';
+    car.style.left = innerWidth / 2 + dx + 'px';
+    car.style.top = innerHeight / 2 + dy + 'px';
+    arrow.setAttribute('transform', 'rotate(' + fix.deg + ')');
+  }
+  if (pending && now - lastLoad > LOAD_TIMEOUT_MS) drop();
+  var nearEdge = Math.abs(dx) > innerWidth * 0.3 || Math.abs(dy) > innerHeight * 0.3;
+  if ((away || nearEdge) && !pending && now - lastLoad > MIN_LOAD_GAP_MS) load(fix.lat, fix.lon);
+}
+
+setInterval(place, 2000);
+</script>
+</body>
+</html>

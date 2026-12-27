@@ -4,11 +4,16 @@
 use std::fs;
 use std::path::Path;
 
-/// Number of large buttons in the Page 1 dock.
-pub const MAX_HOME_SLOTS: usize = 5;
+/// Number of large buttons in one dock row.
+pub const DOCK_COLS: usize = 5;
 
-/// Bumped when saved dock slots no longer fit the design: older configs get the new default dock.
-pub const DOCK_VERSION: i32 = 2;
+/// Dock buttons in total: slots 0..5 are the user's app shortcuts (the row shown first),
+/// slots 5..10 are the main buttons, reached by swiping the dock up.
+pub const MAX_HOME_SLOTS: usize = DOCK_COLS * 2;
+
+/// Saved dock format. 1: seven slots, replaced by the default dock. 2: one row of main buttons,
+/// moved to the second row on load. 3: shortcut row plus main row.
+pub const DOCK_VERSION: i32 = 3;
 
 /// Internal identifiers for dock buttons that are not tied to one installed app.
 pub const INTERNAL_RADIO_PKG: &str = "internal://radio";
@@ -88,13 +93,10 @@ pub struct LauncherConfig {
     pub bg_solid_color: u32,
     pub bg_image_path: String,
     pub home_slots: [Option<AppSlot>; MAX_HOME_SLOTS],
-    pub aa_package: String,
-    pub aa_label: String,
     pub dsp_package: String,
     pub dsp_label: String,
     pub map_package: String,
     pub map_label: String,
-    pub auto_launch_map: bool,
     pub phone_package: String,
     pub voice_package: String,
     pub use_24h: bool,
@@ -111,14 +113,11 @@ impl Default for LauncherConfig {
             bg_mode: BgMode::PureBlack,
             bg_solid_color: 0xFF000000,
             bg_image_path: String::new(),
-            home_slots: [None, None, None, None, None],
-            aa_package: String::new(),
-            aa_label: String::new(),
+            home_slots: Default::default(),
             dsp_package: String::new(),
             dsp_label: String::new(),
             map_package: String::new(),
             map_label: String::new(),
-            auto_launch_map: false,
             phone_package: String::new(),
             voice_package: String::new(),
             use_24h: true,
@@ -131,6 +130,13 @@ impl LauncherConfig {
     /// Returns number of occupied slots in the Page 1 Home Dock.
     pub fn home_slot_count(&self) -> usize {
         self.home_slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Replaces the main row and leaves the user's shortcut row alone.
+    pub fn set_main_row(&mut self, row: [Option<AppSlot>; DOCK_COLS]) {
+        for (slot, new) in self.home_slots[DOCK_COLS..].iter_mut().zip(row) {
+            *slot = new;
+        }
     }
 
     /// Strictly adds an app to the first empty slot in Page 1 Home Grid.
@@ -160,8 +166,6 @@ impl LauncherConfig {
         out.push_str(&format!("initialized={}\n", if self.initialized { 1 } else { 0 }));
         out.push_str(&format!("dock_version={}\n", self.dock_version));
         out.push_str(&format!("driver_side={}\n", if self.driver_right { "right" } else { "left" }));
-        out.push_str(&format!("aa_package={}\n", escape(&self.aa_package)));
-        out.push_str(&format!("aa_label={}\n", escape(&self.aa_label)));
         out.push_str(&format!("bg_mode={}\n", self.bg_mode as i32));
         out.push_str(&format!("bg_solid_color={:08X}\n", self.bg_solid_color));
         out.push_str(&format!("bg_image_path={}\n", escape(&self.bg_image_path)));
@@ -169,7 +173,6 @@ impl LauncherConfig {
         out.push_str(&format!("dsp_label={}\n", escape(&self.dsp_label)));
         out.push_str(&format!("map_package={}\n", escape(&self.map_package)));
         out.push_str(&format!("map_label={}\n", escape(&self.map_label)));
-        out.push_str(&format!("auto_launch_map={}\n", if self.auto_launch_map { 1 } else { 0 }));
         out.push_str(&format!("phone_package={}\n", escape(&self.phone_package)));
         out.push_str(&format!("voice_package={}\n", escape(&self.voice_package)));
         out.push_str(&format!("use_24h={}\n", if self.use_24h { 1 } else { 0 }));
@@ -202,8 +205,6 @@ impl LauncherConfig {
                 "initialized" => cfg.initialized = v == "1",
                 "dock_version" => cfg.dock_version = v.parse().unwrap_or(1),
                 "driver_side" => cfg.driver_right = v != "left",
-                "aa_package" => cfg.aa_package = unescape(v),
-                "aa_label" => cfg.aa_label = unescape(v),
                 "bg_mode" => {
                     if let Ok(n) = v.parse::<i32>() {
                         cfg.bg_mode = BgMode::from_i32(n);
@@ -219,7 +220,6 @@ impl LauncherConfig {
                 "dsp_label" => cfg.dsp_label = unescape(v),
                 "map_package" => cfg.map_package = unescape(v),
                 "map_label" => cfg.map_label = unescape(v),
-                "auto_launch_map" => cfg.auto_launch_map = v == "1",
                 "phone_package" => cfg.phone_package = unescape(v),
                 "voice_package" => cfg.voice_package = unescape(v),
                 "use_24h" => cfg.use_24h = v == "1",
@@ -234,6 +234,10 @@ impl LauncherConfig {
                     }
                 }
             }
+        }
+        if cfg.dock_version == 2 {
+            cfg.home_slots.rotate_right(DOCK_COLS);
+            cfg.dock_version = DOCK_VERSION;
         }
         cfg
     }

@@ -1,10 +1,10 @@
 //! Proportional two-page layout. Every size derives from the screen width/height, so 1024x600,
 //! 1280x720, 1920x720, 2000x1200 and 2400x1080 keep the same optical ratios.
 //!
-//! Everything the driver taps (rail, Android Auto, media, map button) sits on the driver's side;
+//! Everything the driver taps (rail, media, map button) sits on the driver's side;
 //! read-only cards (clock, weather, speed) sit on the other side. The dock keeps its order.
 
-use crate::config::MAX_HOME_SLOTS;
+use crate::config::DOCK_COLS;
 use crate::physics::PAGE_COUNT;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,15 +56,12 @@ pub const SIDEBAR_COUNT: usize = 5;
 pub struct LayoutOptions {
     /// Steering wheel on the right (Thailand, UK, Japan): rail and controls go right.
     pub driver_right: bool,
-    /// A phone is connected: the Android Auto button grows and the media card shrinks.
-    pub phone_connected: bool,
 }
 
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
             driver_right: true,
-            phone_connected: false,
         }
     }
 }
@@ -87,21 +84,22 @@ pub struct Layout {
     pub next_page_btn: Rect,
 
     // --- Page 1 (Home) ---
-    pub aa_card: Rect,
     pub media_card: Rect,
     pub album_art: Rect,
     pub media_progress: Rect,
     pub media_prev_btn: Rect,
     pub media_play_btn: Rect,
     pub media_next_btn: Rect,
+    pub media_open_btn: Rect,
     pub info_card: Rect,
     pub speed_card: Rect,
     pub home_dock_bg: Rect,
-    pub home_slots: [Rect; MAX_HOME_SLOTS],
-    pub home_slot_delete: [Rect; MAX_HOME_SLOTS],
+    pub home_slots: [Rect; DOCK_COLS],
+    pub home_slot_delete: [Rect; DOCK_COLS],
 
     // --- Page 2 (Speed & Map) ---
-    pub speedo_card: Rect,
+    pub map_card: Rect,
+    pub drive_speed_card: Rect,
     pub drive_info_card: Rect,
     pub heading_card: Rect,
     pub map_launch_btn: Rect,
@@ -210,32 +208,36 @@ impl Layout {
         );
         let (near, far) = split_columns(upper, 0.655, gap, right);
 
-        let aa_h = (near.h - gap) * if opts.phone_connected { 0.44 } else { 0.27 };
-        let aa_card = Rect::new(near.x, near.y, near.w, aa_h);
-        let media_card = Rect::new(near.x, aa_card.bottom() + gap, near.w, near.h - gap - aa_h);
+        let media_card = near;
 
         let mh = media_card.h;
-        let art_sz = (mh * 0.80).min(media_card.w * 0.36);
-        let album_art = Rect::new(
-            media_card.x + (mh * 0.10).min(media_card.w * 0.04),
-            media_card.cy() - art_sz * 0.5,
-            art_sz,
-            art_sz,
+        // Header (player, open button), then artwork beside title/time/bar, then full-width controls
+        let pad = (mh * 0.065).min(media_card.w * 0.05);
+        let open_h = mh * 0.135;
+        let open_w = (mh * 0.36).min(media_card.w * 0.32);
+        let media_open_btn = Rect::new(
+            media_card.right() - pad - open_w,
+            media_card.y + mh * 0.115 - open_h * 0.5,
+            open_w,
+            open_h,
         );
-        let text_x = album_art.right() + (mh * 0.10).min(media_card.w * 0.045);
-        let text_w = (media_card.right() - text_x - (mh * 0.10).min(media_card.w * 0.04)).max(120.0);
-        let prog_h = (mh * 0.014).max(3.0);
-        let media_progress = Rect::new(text_x, media_card.y + mh * 0.505 - prog_h * 0.5, text_w, prog_h);
+        let body_y = media_card.y + mh * 0.225;
+        let body_h = mh * 0.46;
+        let art_sz = body_h.min(media_card.w * 0.34);
+        let album_art = Rect::new(media_card.x + pad, body_y + (body_h - art_sz) * 0.5, art_sz, art_sz);
+        let text_x = album_art.right() + pad;
+        let text_w = media_card.right() - pad * 1.3 - text_x;
+        let prog_h = (mh * 0.012).max(3.0);
+        let media_progress = Rect::new(text_x, body_y + mh * 0.405 - prog_h * 0.5, text_w, prog_h);
 
-        let play_sz = (mh * 0.285).min(text_w * 0.26);
-        let skip_sz = play_sz * 0.90;
-        let ctrl_cy = media_card.y + mh * 0.795;
-        let ctrl_cx = text_x + text_w * 0.5;
-        let ctrl_gap = (text_w * 0.33).max(play_sz * 1.10);
-        let centered = |cx: f32, sz: f32| Rect::new(cx - sz * 0.5, ctrl_cy - sz * 0.5, sz, sz);
-        let media_play_btn = centered(ctrl_cx, play_sz);
-        let media_prev_btn = centered(ctrl_cx - ctrl_gap, skip_sz);
-        let media_next_btn = centered(ctrl_cx + ctrl_gap, skip_sz);
+        let ctrl_sz = (mh * 0.225).min(media_card.w * 0.20);
+        let ctrl_cy = media_card.y + mh * 0.845;
+        let control = |fx: f32| {
+            Rect::new(media_card.x + media_card.w * fx - ctrl_sz * 0.5, ctrl_cy - ctrl_sz * 0.5, ctrl_sz, ctrl_sz)
+        };
+        let media_prev_btn = control(0.20);
+        let media_play_btn = control(0.50);
+        let media_next_btn = control(0.80);
 
         let info_h = (far.h - gap) * 0.60;
         let info_card = Rect::new(far.x, far.y, far.w, info_h);
@@ -245,12 +247,13 @@ impl Layout {
         let (home_slots, home_slot_delete) = compute_dock_slots(home_dock_bg);
 
         // ============================================================
-        // PAGE 2 (SPEED & MAP) - map button in the bottom corner next to the driver
+        // PAGE 2 (MAP) - live map on the far side; everything to read or tap next to the driver
         // ============================================================
-        let (near2, speedo_card) = split_columns(page_viewport, 0.44, gap, right);
-        let stack_h = near2.h - gap * 2.0;
-        let drive_info_card = Rect::new(near2.x, near2.y, near2.w, stack_h * 0.46);
-        let heading_card = Rect::new(near2.x, drive_info_card.bottom() + gap, near2.w, stack_h * 0.22);
+        let (near2, map_card) = split_columns(page_viewport, 0.36, gap, right);
+        let stack_h = near2.h - gap * 3.0;
+        let drive_info_card = Rect::new(near2.x, near2.y, near2.w, stack_h * 0.38);
+        let drive_speed_card = Rect::new(near2.x, drive_info_card.bottom() + gap, near2.w, stack_h * 0.25);
+        let heading_card = Rect::new(near2.x, drive_speed_card.bottom() + gap, near2.w, stack_h * 0.17);
         let map_y = heading_card.bottom() + gap;
         let map_launch_btn = Rect::new(near2.x, map_y, near2.w, near2.bottom() - map_y);
 
@@ -293,19 +296,20 @@ impl Layout {
             prev_page_btn,
             page_counter_rect,
             next_page_btn,
-            aa_card,
             media_card,
             album_art,
             media_progress,
             media_prev_btn,
             media_play_btn,
             media_next_btn,
+            media_open_btn,
             info_card,
             speed_card,
             home_dock_bg,
             home_slots,
             home_slot_delete,
-            speedo_card,
+            map_card,
+            drive_speed_card,
             drive_info_card,
             heading_card,
             map_launch_btn,
@@ -317,13 +321,13 @@ impl Layout {
 }
 
 /// Equal edge-to-edge dock cells, so divider lines sit on every slot boundary.
-fn compute_dock_slots(dock: Rect) -> ([Rect; MAX_HOME_SLOTS], [Rect; MAX_HOME_SLOTS]) {
-    let mut slots = [Rect::default(); MAX_HOME_SLOTS];
-    let mut del_btns = [Rect::default(); MAX_HOME_SLOTS];
-    let slot_w = dock.w / MAX_HOME_SLOTS as f32;
+fn compute_dock_slots(dock: Rect) -> ([Rect; DOCK_COLS], [Rect; DOCK_COLS]) {
+    let mut slots = [Rect::default(); DOCK_COLS];
+    let mut del_btns = [Rect::default(); DOCK_COLS];
+    let slot_w = dock.w / DOCK_COLS as f32;
     let badge_sz = (dock.h * 0.30).clamp(28.0, 56.0);
 
-    for i in 0..MAX_HOME_SLOTS {
+    for i in 0..DOCK_COLS {
         let sx = dock.x + i as f32 * slot_w;
         slots[i] = Rect::new(sx, dock.y, slot_w, dock.h);
 

@@ -6,7 +6,7 @@
 
 use crate::config::{
     AppSlot, INTERNAL_MAP_PKG, INTERNAL_RADIO_PKG, INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG,
-    INTERNAL_USB_MUSIC_PKG, MAX_HOME_SLOTS,
+    INTERNAL_USB_MUSIC_PKG, DOCK_COLS,
 };
 
 #[derive(Debug, Clone)]
@@ -168,29 +168,9 @@ fn find_best_matching<'a>(apps: &'a [InstalledApp], patterns: &[&str], label_pat
     best.map(|(_, a)| a)
 }
 
-/// Find the app that receives Android Auto from the phone (ZLink, TLink, Headunit Reloaded, ...).
-/// Google's own `projection.gearhead` is the phone-side app: opening it on a head unit only shows
-/// phone settings, so it is never chosen automatically.
-pub fn detect_best_aa_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
-    let receivers: Vec<InstalledApp> = apps
-        .iter()
-        .filter(|a| !a.package_name.contains("projection.gearhead"))
-        .cloned()
-        .collect();
-    let found = find_best_matching(
-        &receivers,
-        &[
-            "androidauto", "gb.xxy.hr", "headunit", "zlink", "tlink", "autokit", "carlink",
-            "speedplay", "phonelink", "carplay",
-        ],
-        &["android auto", "androidauto", "headunit", "zlink", "tlink", "autokit", "carlink"],
-    )?;
-    apps.iter().find(|a| a.package_name == found.package_name)
-}
-
-/// Default 5-button dock: Radio, USB music, Map, head-unit sound, Settings.
+/// Default main dock row: Radio, USB music, Map, head-unit sound, Settings.
 /// Radio and USB music bind to the factory app when one is found; otherwise tapping them asks.
-pub fn build_default_home_slots(apps: &[InstalledApp]) -> [Option<AppSlot>; MAX_HOME_SLOTS] {
+pub fn build_default_main_row(apps: &[InstalledApp]) -> [Option<AppSlot>; DOCK_COLS] {
     // Streaming apps also match "music", but they are not the USB player
     let local: Vec<InstalledApp> = apps
         .iter()

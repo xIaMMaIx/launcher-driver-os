@@ -15,6 +15,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.text.TextPaint;
+import android.text.StaticLayout;
 import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
@@ -42,16 +43,17 @@ public final class LauncherView extends View {
     // Offsets into rects[], in the order packed by nativeGetLayoutRects (4 floats per rect)
     private static final int R_RAIL = 0, R_RAIL_ITEMS = 4, R_VIEWPORT = 24, R_BOTTOM_BAR = 28, R_PAGE_DOTS = 32;
     private static final int R_DONE_EDIT = 40, R_PREV_PAGE = 44, R_PAGE_COUNTER = 48, R_NEXT_PAGE = 52;
-    private static final int R_AA_CARD = 56, R_MEDIA_CARD = 60, R_ALBUM_ART = 64, R_MEDIA_PROGRESS = 68;
-    private static final int R_MEDIA_PREV = 72, R_MEDIA_PLAY = 76, R_MEDIA_NEXT = 80;
+    private static final int R_DRIVE_SPEED_CARD = 56, R_MEDIA_CARD = 60, R_ALBUM_ART = 64, R_MEDIA_PROGRESS = 68;
+    private static final int R_MEDIA_PREV = 72, R_MEDIA_PLAY = 76, R_MEDIA_NEXT = 80, R_MEDIA_OPEN = 164;
     private static final int R_INFO_CARD = 84, R_SPEED_CARD = 88;
     private static final int R_DOCK = 92, R_DOCK_SLOTS = 96, R_DOCK_DELETE = 116;
-    private static final int R_SPEEDO_CARD = 136, R_DRIVE_INFO_CARD = 140, R_HEADING_CARD = 144, R_MAP_BTN = 148;
+    private static final int R_MAP_CARD = 136, R_DRIVE_INFO_CARD = 140, R_HEADING_CARD = 144, R_MAP_BTN = 148;
     private static final int R_MODAL = 152, R_MODAL_CLOSE = 156, R_MODAL_CONTENT = 160;
-    private static final int RECT_FLOATS = 164;
+    private static final int RECT_FLOATS = 168;
 
     private static final int PAGE_COUNT = 2;
-    private static final int DOCK_SLOTS = 5;
+    private static final int DOCK_COLS = 5;
+    private static final int DOCK_SLOTS = DOCK_COLS * 2; // shortcut row, then main row
 
     private static final int[] SOLID_SWATCHES = {
             0xFF000000, 0xFF061224, 0xFF14161A, 0xFF1E080E, 0xFF061B17, 0xFF120B24
@@ -74,6 +76,9 @@ public final class LauncherView extends View {
     private final float[] settingsItems = new float[160];
     private int settingsItemCount = 0;
     private int layoutRev = -1;
+    private final TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private StaticLayout titleLayout;
+    private String titleLayoutText = "";
 
     // Cached strings snapshot
     private final String[] strSnap = new String[14 + DOCK_SLOTS];
@@ -129,6 +134,9 @@ public final class LauncherView extends View {
 
     private long lastTickMs = 0L;
     private boolean animScheduled = false;
+    private MapPane mapPane;
+    private FloatingLayer floatingLayer;
+    private boolean floatingShown = false;
 
     private final Runnable frameRunnable = new Runnable() {
         @Override
@@ -141,6 +149,7 @@ public final class LauncherView extends View {
             boolean keepGoing = NativeBridge.nativeTick(dt, now);
             drainRustActions();
             NativeBridge.nativeGetFrameState(fState, iState);
+            syncLayers();
             invalidate();
 
             if (keepGoing) {
@@ -286,10 +295,17 @@ public final class LauncherView extends View {
             layoutRev = iState[20];
             NativeBridge.nativeGetLayoutRects(rects);
             buildCachedShaders();
+            if (mapPane != null) {
+                mapPane.setGeometry(
+                        rects[R_VIEWPORT], rects[R_VIEWPORT + 1], rects[R_VIEWPORT + 2], rects[R_VIEWPORT + 3],
+                        rects[R_MAP_CARD], rects[R_MAP_CARD + 1], rects[R_MAP_CARD + 2], rects[R_MAP_CARD + 3],
+                        cardRadius());
+            }
         }
         if (layoutChanged || iState[1] == 1) {
             settingsItemCount = NativeBridge.nativeGetSettingsItems(settingsItems) / 5;
         }
+        syncLayers();
     }
 
     private static void parseSlotLine(String line, String[] pkgs, String[] labels, int idx) {
@@ -464,7 +480,11 @@ public final class LauncherView extends View {
             drawOverlay(canvas, overlay);
         }
 
-        // 6. Volume OSD & Toast
+    }
+
+    /** Volume OSD and toast, drawn by {@link FloatingLayer} so they also appear above the live map. */
+    private void drawFloating(Canvas canvas) {
+        if (iState[32] == 1) return;
         if (fState[6] > 0f) {
             drawVolumeOsd(canvas);
         }
@@ -492,7 +512,7 @@ public final class LauncherView extends View {
         for (int i = 0; i < 5; i++) {
             setRect(rTmp, R_RAIL_ITEMS + i * 4);
             boolean isPressed = (pressed == i);
-            boolean active = (overlay == 2 && i == 2);
+            boolean active = (overlay == 2 && i == 3);
 
             if (isPressed || active) {
                 fillPaint.setShader(null);
@@ -521,7 +541,7 @@ public final class LauncherView extends View {
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
 
         switch (idx) {
-            case 0: { // Screen Off / Display Blackout (Automotive Power icon)
+            case 4: { // Screen Off / Display Blackout (Automotive Power icon)
                 float pr = screenH * 0.0215f;
                 float sw = Math.max(2.2f, screenH * 0.0044f);
                 strokePaint.setStrokeWidth(sw);
@@ -532,7 +552,7 @@ public final class LauncherView extends View {
                 c.drawLine(cx, cy - pr * 1.12f, cx, cy - pr * 0.08f, strokePaint);
                 break;
             }
-            case 1: { // Overlapping Tilted Cards (Recent Apps, clean occlusion)
+            case 2: { // Overlapping Tilted Cards (Recent Apps, clean occlusion)
                 float ch = screenH * 0.052f;
                 float cw = screenH * 0.040f;
                 strokePaint.setStrokeWidth(Math.max(2.0f, screenH * 0.0038f));
@@ -554,7 +574,7 @@ public final class LauncherView extends View {
                 c.drawPath(pathTmp, strokePaint);
                 break;
             }
-            case 2: { // Pioneer Asymmetric App Drawer Grid
+            case 3: { // Pioneer Asymmetric App Drawer Grid
                 float gs = screenH * 0.041f;
                 float colW = gs * 0.275f;
                 float gap = gs * 0.0875f;
@@ -578,7 +598,7 @@ public final class LauncherView extends View {
                 c.drawRoundRect(rightX, by, rightX + colW, by + tallH, cr, cr, fillPaint);
                 break;
             }
-            case 3: { // Volume +
+            case 0: { // Volume +
                 float ps = screenH * 0.0175f;
                 strokePaint.setStrokeWidth(Math.max(2.2f, screenH * 0.0052f));
                 strokePaint.setStrokeCap(Paint.Cap.BUTT);
@@ -587,7 +607,7 @@ public final class LauncherView extends View {
                 strokePaint.setStrokeCap(Paint.Cap.ROUND);
                 break;
             }
-            case 4: { // Volume -
+            case 1: { // Volume -
                 float ms = screenH * 0.0170f;
                 strokePaint.setStrokeWidth(Math.max(2.2f, screenH * 0.0052f));
                 strokePaint.setStrokeCap(Paint.Cap.BUTT);
@@ -622,10 +642,9 @@ public final class LauncherView extends View {
     // -------------------------------------------------------------------------
 
     private void drawPage1Home(Canvas canvas) {
-        drawAndroidAutoCard(canvas);
         drawMediaCard(canvas);
         drawInfoCard(canvas, R_INFO_CARD);
-        drawSpeedCard(canvas);
+        drawSpeedCard(canvas, R_SPEED_CARD);
         drawDock(canvas);
     }
 
@@ -633,60 +652,41 @@ public final class LauncherView extends View {
         return 16f * sc;
     }
 
-    /** Android Auto button: tall and blue while a phone is connected, short and neutral otherwise. */
-    private void drawAndroidAutoCard(Canvas canvas) {
-        boolean phone = iState[13] == 1;
-        setRect(rTmp, R_AA_CARD);
-        float h = rTmp.height();
-        float rad = cardRadius();
-        fillPaint.setShader(null);
-        fillPaint.setColor(phone ? 0xFF0C447C : 0x20FFFFFF);
-        canvas.drawRoundRect(rTmp, rad, rad, fillPaint);
-        strokePaint.setShader(null);
-        strokePaint.setColor(phone ? 0xFF378ADD : 0x34FFFFFF);
-        strokePaint.setStrokeWidth(Math.max(1.2f, (phone ? 2f : 1.3f) * sc));
-        canvas.drawRoundRect(rTmp, rad, rad, strokePaint);
-
-        float iconSz = Math.min(h * 0.56f, 112f * sc);
-        float pad = Math.min(h * 0.24f, 36f * sc);
-        float cy = rTmp.centerY();
-        rTmp2.set(rTmp.left + pad, cy - iconSz * 0.5f, rTmp.left + pad + iconSz, cy + iconSz * 0.5f);
-        drawAndroidAutoIcon(canvas, rTmp2);
-
-        float chevron = Math.min(h * 0.12f, 18f * sc);
-        float chevronX = rTmp.right - pad - chevron * 0.5f;
-        drawChevron(canvas, chevronX, cy, chevron, phone ? 0xFFFFFFFF : 0x9CFFFFFF);
-
-        float tx = rTmp2.right + pad * 0.8f;
-        float maxW = chevronX - chevron - tx;
-        float titleSz = Math.min(h * 0.30f, 44f * sc);
-        textPaint.setTextAlign(Paint.Align.LEFT);
-        textPaint.setTypeface(tfBold);
-        textPaint.setColor(0xFFFFFFFF);
-        drawAutoFitCenteredLine(canvas, "Android Auto", tx, cy - titleSz * 0.50f, maxW, titleSz, titleSz * 0.6f);
-        textPaint.setTypeface(tfRegular);
-        textPaint.setColor(phone ? 0xFFD6E9FB : 0xB8D2DCE6);
-        drawAutoFitCenteredLine(canvas, phone ? "มือถือต่อแล้ว แตะเพื่อเปิด" : "ไม่พบมือถือ",
-                tx, cy + titleSz * 0.68f, maxW, titleSz * 0.62f, titleSz * 0.4f);
+    /** One line when the title fits at a readable size, otherwise two smaller lines. */
+    private void drawMediaTitle(Canvas canvas, String title, float x, float centerY, float maxW, float cardH) {
+        float oneLineMin = cardH * 0.074f;
+        textPaint.setTextSize(oneLineMin);
+        if (title.isEmpty() || textPaint.measureText(title) <= maxW * 0.97f) {
+            drawAutoFitCenteredLine(canvas, title, x, centerY, maxW, cardH * 0.088f, oneLineMin);
+            return;
+        }
+        int width = Math.max(1, Math.round(maxW));
+        float size = cardH * 0.064f;
+        if (titleLayout == null || !title.equals(titleLayoutText)
+                || titleLayout.getWidth() != width || titlePaint.getTextSize() != size) {
+            titlePaint.setTypeface(tfRegular);
+            titlePaint.setColor(0xFFFFFFFF);
+            titlePaint.setTextSize(size);
+            titleLayoutText = title;
+            titleLayout = StaticLayout.Builder.obtain(title, 0, title.length(), titlePaint, width)
+                    .setMaxLines(2)
+                    .setEllipsize(TextUtils.TruncateAt.END)
+                    .setIncludePad(false)
+                    .build();
+        }
+        canvas.save();
+        canvas.translate(x, centerY - titleLayout.getHeight() * 0.5f);
+        titleLayout.draw(canvas);
+        canvas.restore();
     }
 
-    private void drawChevron(Canvas c, float cx, float cy, float halfH, int color) {
-        strokePaint.setShader(null);
-        strokePaint.setColor(color);
-        strokePaint.setStrokeWidth(Math.max(2f, halfH * 0.22f));
-        strokePaint.setStrokeCap(Paint.Cap.ROUND);
-        strokePaint.setStrokeJoin(Paint.Join.ROUND);
-        pathTmp.reset();
-        pathTmp.moveTo(cx - halfH * 0.3f, cy - halfH);
-        pathTmp.lineTo(cx + halfH * 0.3f, cy);
-        pathTmp.lineTo(cx - halfH * 0.3f, cy + halfH);
-        c.drawPath(pathTmp, strokePaint);
-    }
-
+    /** Player name row on top, artwork beside title/time/bar, controls across the bottom. */
     private void drawMediaCard(Canvas canvas) {
         setRect(rTmp, R_MEDIA_CARD);
         float cardH = rTmp.height();
+        boolean playing = iState[7] == 1;
         drawSmokedGlass(canvas, rTmp, cardRadius(), mediaGlassGrad, 0x34FFFFFF);
+        drawMediaHeader(canvas, cardH, playing);
 
         setRect(rTmp2, R_ALBUM_ART);
         if (albumArtBitmap != null && !albumArtBitmap.isRecycled()) {
@@ -694,93 +694,86 @@ public final class LauncherView extends View {
         } else {
             drawMinimalAlbumPlaceholder(canvas, rTmp2);
         }
+        strokePaint.setShader(null);
         strokePaint.setColor(0x2CFFFFFF);
         strokePaint.setStrokeWidth(Math.max(1f, 1.1f * sc));
         canvas.drawRect(rTmp2, strokePaint);
 
+        float bodyTop = rTmp.top + cardH * 0.225f;
         float tx = rects[R_MEDIA_PROGRESS];
         float maxW = rects[R_MEDIA_PROGRESS + 2];
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setTypeface(tfRegular);
         textPaint.setColor(0xFFFFFFFF);
-        drawAutoFitCenteredLine(canvas, strSnap[1], tx, rTmp.top + cardH * 0.185f, maxW, cardH * 0.130f, cardH * 0.095f);
+        drawMediaTitle(canvas, strSnap[1], tx, bodyTop + cardH * 0.080f, maxW, cardH);
         textPaint.setColor(0xD0D2DCE6);
-        drawAutoFitCenteredLine(canvas, strSnap[2], tx, rTmp.top + cardH * 0.355f, maxW, cardH * 0.090f, cardH * 0.072f);
+        drawAutoFitCenteredLine(canvas, strSnap[2], tx, bodyTop + cardH * 0.212f, maxW, cardH * 0.062f, cardH * 0.056f);
 
-        // Proportional Interactive Scrub Bar + Elapsed/Total Timestamps
-        // Hidden completely when no active seekable media track is loaded (durSec == 0)
+        // Time and bar are hidden when the track has no known length
         int durSec = Math.max(0, iState[35]);
         if (durSec > 0) {
-            setRect(rTmp2, R_MEDIA_PROGRESS);
             boolean isSeeking = iState[33] == 1;
-            float barCy = rTmp2.centerY();
-            float halfH = Math.max(1.8f, rTmp2.height() * (isSeeking ? 0.65f : 0.50f));
-            fillPaint.setShader(null);
-            fillPaint.setColor(isSeeking ? 0x5EFFFFFF : 0x48FFFFFF);
-            canvas.drawRoundRect(rTmp2.left, barCy - halfH, rTmp2.right, barCy + halfH, halfH, halfH, fillPaint);
-
-            float prog = Math.max(0f, Math.min(1f, fState[2]));
-            float fillRight = rTmp2.left + rTmp2.width() * prog;
-            fillPaint.setColor(0xFF52C6F0);
-            if (fillRight > rTmp2.left + 0.5f) {
-                canvas.drawRoundRect(rTmp2.left, barCy - halfH, fillRight, barCy + halfH, halfH, halfH, fillPaint);
-            }
-
-            // Layered soft white-cyan horizontal optical flare at tip (expands slightly when scrubbing)
-            float flareMul = isSeeking ? 1.35f : 1.0f;
-            fillPaint.setColor(isSeeking ? 0x4C52C6F0 : 0x3652C6F0);
-            canvas.drawOval(fillRight - halfH * 9.5f * flareMul, barCy - halfH * 2.8f * flareMul,
-                    fillRight + halfH * 9.5f * flareMul, barCy + halfH * 2.8f * flareMul, fillPaint);
-            fillPaint.setColor(0x90B8ECFF);
-            canvas.drawOval(fillRight - halfH * 5.2f * flareMul, barCy - halfH * 1.7f * flareMul,
-                    fillRight + halfH * 5.2f * flareMul, barCy + halfH * 1.7f * flareMul, fillPaint);
-            fillPaint.setColor(0xFFFFFFFF);
-            canvas.drawOval(fillRight - halfH * 2.4f * flareMul, barCy - halfH * 1.15f * flareMul,
-                    fillRight + halfH * 2.4f * flareMul, barCy + halfH * 1.15f * flareMul, fillPaint);
-
-            // Elapsed time (left corner) and Total duration (right corner) directly beneath scrub bar
-            int posSec = Math.max(0, iState[34]);
-            float timeY = barCy + cardH * 0.092f;
-            textPaint.setTypeface(tfRegular);
-            textPaint.setTextSize(cardH * 0.066f);
-
-            textPaint.setTextAlign(Paint.Align.LEFT);
-            textPaint.setColor(isSeeking ? 0xFF52C6F0 : 0xDCDCE6F0);
-            formatTimeSeconds(posSec, false);
-            canvas.drawText(timeSb, 0, timeSb.length(), rTmp2.left, timeY, textPaint);
-
-            textPaint.setTextAlign(Paint.Align.RIGHT);
-            textPaint.setColor(0xB4B0BCC8);
+            formatTimeSeconds(Math.max(0, iState[34]), false);
+            String time = timeSb.toString();
             formatTimeSeconds(durSec, false);
-            canvas.drawText(timeSb, 0, timeSb.length(), rTmp2.right, timeY, textPaint);
+            time = time + " / " + timeSb;
+            textPaint.setColor(isSeeking ? 0xFF52C6F0 : 0xDCDCE6F0);
+            drawAutoFitCenteredLine(canvas, time, tx, bodyTop + cardH * 0.308f, maxW, cardH * 0.056f, cardH * 0.050f);
+
+            setRect(rTmp2, R_MEDIA_PROGRESS);
+            float barCy = rTmp2.centerY();
+            float halfH = Math.max(1.5f, rTmp2.height() * 0.5f);
+            float tipX = rTmp2.left + rTmp2.width() * Math.max(0f, Math.min(1f, fState[2]));
+            fillPaint.setShader(null);
+            fillPaint.setColor(0x58FFFFFF);
+            canvas.drawRoundRect(rTmp2.left, barCy - halfH, rTmp2.right, barCy + halfH, halfH, halfH, fillPaint);
+            fillPaint.setColor(0xFFFFFFFF);
+            canvas.drawRoundRect(rTmp2.left, barCy - halfH, tipX, barCy + halfH, halfH, halfH, fillPaint);
+            canvas.drawCircle(tipX, barCy, cardH * (isSeeking ? 0.026f : 0.018f), fillPaint);
         }
 
-        // Transport Buttons: Solid White Prev | Glowing White-Ring Play/Pause | Solid White Next
-        float skipW = rects[R_MEDIA_PREV + 2] * 0.23f;
-        float skipH = skipW * 0.86f;
         setRect(rTmp2, R_MEDIA_PREV);
+        float skipW = rTmp2.width() * 0.20f;
+        float skipH = skipW * 0.90f;
         drawPrevIcon(canvas, rTmp2.centerX(), rTmp2.centerY(), skipW, skipH);
-
-        setRect(rTmp2, R_MEDIA_PLAY);
-        float pr = rTmp2.width() * 0.485f;
-        float pcx = rTmp2.centerX(), pcy = rTmp2.centerY();
-        // Subtle outer luminous halo matching reference Play/Pause ring
-        strokePaint.setShader(null);
-        strokePaint.setColor(0x2268C8FF);
-        strokePaint.setStrokeWidth(Math.max(4f, pr * 0.22f));
-        canvas.drawCircle(pcx, pcy, pr, strokePaint);
-        strokePaint.setColor(0x34FFFFFF);
-        strokePaint.setStrokeWidth(Math.max(2.6f, pr * 0.12f));
-        canvas.drawCircle(pcx, pcy, pr, strokePaint);
-        fillPaint.setColor(0x10FFFFFF);
-        canvas.drawCircle(pcx, pcy, pr, fillPaint);
-        strokePaint.setColor(0xF8FFFFFF);
-        strokePaint.setStrokeWidth(Math.max(2.2f, pr * 0.072f));
-        canvas.drawCircle(pcx, pcy, pr, strokePaint);
-        drawPlayPauseIcon(canvas, pcx, pcy, pr * 0.37f, iState[7] == 1);
-
         setRect(rTmp2, R_MEDIA_NEXT);
         drawNextIcon(canvas, rTmp2.centerX(), rTmp2.centerY(), skipW, skipH);
+
+        setRect(rTmp2, R_MEDIA_PLAY);
+        float corner = rTmp2.width() * 0.26f;
+        fillPaint.setShader(null);
+        fillPaint.setColor(0xFFD3ECF9);
+        canvas.drawRoundRect(rTmp2, corner, corner, fillPaint);
+        drawPlayPauseIcon(canvas, rTmp2.centerX(), rTmp2.centerY(), rTmp2.width() * 0.20f, playing, 0xFF0B3A55);
+    }
+
+    private void drawMediaHeader(Canvas canvas, float cardH, boolean playing) {
+        String pkg = strSnap[0] == null ? "" : strSnap[0];
+        setRect(rTmp2, R_MEDIA_OPEN);
+        float cy = rTmp2.centerY();
+        float openLeft = rTmp2.left;
+        float r = rTmp2.height() * 0.5f;
+        strokePaint.setShader(null);
+        strokePaint.setColor(0x90FFFFFF);
+        strokePaint.setStrokeWidth(Math.max(1.2f, 1.3f * sc));
+        canvas.drawRoundRect(rTmp2, r, r, strokePaint);
+        textPaint.setTypeface(tfRegular);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setColor(0xFFFFFFFF);
+        drawAutoFitCenteredLine(canvas, "เปิดแอป", rTmp2.centerX(), cy, rTmp2.width() - r, cardH * 0.060f, cardH * 0.046f);
+
+        float x = rects[R_ALBUM_ART];
+        Bitmap icon = pkg.isEmpty() ? null : bridge.getAppIcon(pkg);
+        if (icon != null && !icon.isRecycled()) {
+            float size = cardH * 0.115f;
+            rTmp2.set(x, cy - size * 0.5f, x + size, cy + size * 0.5f);
+            canvas.drawBitmap(icon, null, rTmp2, bmpPaint);
+            x += size + cardH * 0.035f;
+        }
+        textPaint.setTextAlign(Paint.Align.LEFT);
+        textPaint.setColor(0xFFF0F4F8);
+        String label = playing ? "กำลังเล่น" : pkg.isEmpty() ? "เพลง" : "หยุดอยู่";
+        drawAutoFitCenteredLine(canvas, label, x, cy, openLeft - x - cardH * 0.03f, cardH * 0.072f, cardH * 0.054f);
     }
 
     private void drawMusicNoteGlyph(Canvas c, float cx, float cy, float r, int color) {
@@ -843,9 +836,9 @@ public final class LauncherView extends View {
         c.drawPath(pathTmp, fillPaint);
     }
 
-    private void drawPlayPauseIcon(Canvas c, float cx, float cy, float s, boolean isPlaying) {
+    private void drawPlayPauseIcon(Canvas c, float cx, float cy, float s, boolean isPlaying, int color) {
         fillPaint.setShader(null);
-        fillPaint.setColor(0xFFFFFFFF);
+        fillPaint.setColor(color);
         if (isPlaying) {
             float bw = s * 0.31f;
             float gap = s * 0.26f;
@@ -972,8 +965,8 @@ public final class LauncherView extends View {
         return (fetched == yesterday ? "เมื่อวาน" : fmtDate.format(dateTmp)) + " " + time;
     }
 
-    private void drawSpeedCard(Canvas canvas) {
-        setRect(rTmp, R_SPEED_CARD);
+    private void drawSpeedCard(Canvas canvas, int rectIdx) {
+        setRect(rTmp, rectIdx);
         drawSmokedGlass(canvas, rTmp, cardRadius(), pageGlassGrad, 0x32FFFFFF);
         boolean hasFix = iState[14] == 1;
         float h = rTmp.height();
@@ -1433,14 +1426,44 @@ public final class LauncherView extends View {
         // Vertical dividers between slots
         strokePaint.setShader(slotDividerGrad);
         strokePaint.setStrokeWidth(Math.max(1f, 1.2f * sc));
-        for (int i = 1; i < DOCK_SLOTS; i++) {
+        for (int i = 1; i < DOCK_COLS; i++) {
             float divX = rects[R_DOCK_SLOTS + i * 4];
             canvas.drawLine(divX, dockTop + dockH * 0.04f, divX, dockBot - dockH * 0.04f, strokePaint);
         }
         strokePaint.setShader(null);
 
-        for (int i = 0; i < DOCK_SLOTS; i++) {
-            setRect(rTmp, R_DOCK_SLOTS + i * 4);
+        float rowScroll = fState[8];
+        drawDockRowDots(canvas, rowScroll);
+        float dockLeft = rects[R_DOCK];
+        for (int row = 0; row < DOCK_SLOTS / DOCK_COLS; row++) {
+            float offset = (row - rowScroll) * dockH;
+            if (Math.abs(offset) >= dockH) continue;
+            canvas.save();
+            canvas.clipRect(dockLeft, dockTop, dockLeft + rects[R_DOCK + 2], dockBot);
+            canvas.translate(0f, offset);
+            drawDockRow(canvas, row, editMode);
+            canvas.restore();
+        }
+    }
+
+    /** Two dots on the driver-side edge of the dock: which row is showing, and that it swipes up/down. */
+    private void drawDockRowDots(Canvas canvas, float rowScroll) {
+        setRect(rTmp, R_DOCK);
+        float inset = 13f * sc;
+        float x = iState[15] == 1 ? rTmp.right - inset : rTmp.left + inset;
+        float gap = 9f * sc;
+        int active = Math.round(Math.max(0f, Math.min(1f, rowScroll)));
+        fillPaint.setShader(null);
+        for (int row = 0; row < DOCK_SLOTS / DOCK_COLS; row++) {
+            fillPaint.setColor(row == active ? 0xFF1AB2FF : 0x70FFFFFF);
+            canvas.drawCircle(x, rTmp.centerY() + (row - 0.5f) * 2f * gap, (row == active ? 4.6f : 3.6f) * sc, fillPaint);
+        }
+    }
+
+    private void drawDockRow(Canvas canvas, int row, boolean editMode) {
+        for (int col = 0; col < DOCK_COLS; col++) {
+            int i = row * DOCK_COLS + col;
+            setRect(rTmp, R_DOCK_SLOTS + col * 4);
             float slotH = rTmp.height();
             float iconSz = Math.min(slotH * 0.49f, rTmp.width() * 0.54f);
             float ix = rTmp.centerX() - iconSz * 0.5f;
@@ -1479,7 +1502,7 @@ public final class LauncherView extends View {
                 }
 
                 if (editMode) {
-                    setRect(rTmp2, R_DOCK_DELETE + i * 4);
+                    setRect(rTmp2, R_DOCK_DELETE + col * 4);
                     fillPaint.setShader(null);
                     fillPaint.setColor(0xECD9383A);
                     canvas.drawCircle(rTmp2.centerX(), rTmp2.centerY(), rTmp2.width() * 0.46f, fillPaint);
@@ -1563,53 +1586,6 @@ public final class LauncherView extends View {
             fillPaint.setColor(0xFF4DB2FF);
             c.drawCircle(x, knobY, w * 0.115f, fillPaint);
         }
-    }
-
-    private void drawAndroidAutoIcon(Canvas c, RectF box) {
-        float cx = box.centerX();
-        float w = box.width();
-        float h = box.height();
-        float topY = box.top + h * 0.03f;
-        float botY = box.bottom - h * 0.10f;
-
-        // Outer sky-blue (#00A9F7) rounded arrowhead triangle
-        fillPaint.setShader(null);
-        fillPaint.setColor(0xFF00A9F7);
-        pathTmp.reset();
-        pathTmp.moveTo(cx - w * 0.06f, topY + h * 0.06f);
-        pathTmp.quadTo(cx, topY - h * 0.02f, cx + w * 0.06f, topY + h * 0.06f);
-        pathTmp.lineTo(cx + w * 0.47f, botY - h * 0.06f);
-        pathTmp.quadTo(cx + w * 0.50f, botY + h * 0.03f, cx + w * 0.39f, botY + h * 0.03f);
-        pathTmp.lineTo(cx - w * 0.39f, botY + h * 0.03f);
-        pathTmp.quadTo(cx - w * 0.50f, botY + h * 0.03f, cx - w * 0.47f, botY - h * 0.06f);
-        pathTmp.close();
-        c.drawPath(pathTmp, fillPaint);
-
-        // Inner tall crisp white upward navigation chevron extending subtly below the blue edge
-        float innerTop = box.top + h * 0.34f;
-        float innerBot = box.bottom + h * 0.01f;
-        float notchY = botY - h * 0.06f;
-
-        // Subtle right-side depth shadow on white chevron
-        fillPaint.setColor(0xFFE6EEF6);
-        pathTmp.reset();
-        pathTmp.moveTo(cx, innerTop);
-        pathTmp.lineTo(cx + w * 0.35f, innerBot - h * 0.03f);
-        pathTmp.quadTo(cx + w * 0.38f, innerBot + h * 0.03f, cx + w * 0.31f, innerBot + h * 0.01f);
-        pathTmp.lineTo(cx, notchY);
-        pathTmp.close();
-        c.drawPath(pathTmp, fillPaint);
-
-        fillPaint.setColor(0xFFFFFFFF);
-        pathTmp.reset();
-        pathTmp.moveTo(cx, innerTop);
-        pathTmp.lineTo(cx + w * 0.33f, innerBot - h * 0.03f);
-        pathTmp.quadTo(cx + w * 0.36f, innerBot + h * 0.02f, cx + w * 0.29f, innerBot);
-        pathTmp.lineTo(cx, notchY);
-        pathTmp.lineTo(cx - w * 0.29f, innerBot);
-        pathTmp.quadTo(cx - w * 0.36f, innerBot + h * 0.02f, cx - w * 0.33f, innerBot - h * 0.03f);
-        pathTmp.close();
-        c.drawPath(pathTmp, fillPaint);
     }
 
     private void drawRadioIcon(Canvas c, RectF box) {
@@ -1698,38 +1674,18 @@ public final class LauncherView extends View {
     }
 
     // -------------------------------------------------------------------------
-    // PAGE 2: GPS SPEEDOMETER, HEADING & MAP BUTTON
+    // PAGE 2: LIVE MAP, SPEED, HEADING & MAP BUTTON
     // -------------------------------------------------------------------------
 
     private void drawPage2Drive(Canvas canvas) {
         boolean hasFix = iState[14] == 1;
 
-        // Speedometer
-        setRect(rTmp, R_SPEEDO_CARD);
+        // Empty card behind the live map (MapPane covers it while the page is showing)
+        setRect(rTmp, R_MAP_CARD);
         drawSmokedGlass(canvas, rTmp, cardRadius(), pageGlassGrad, 0x34FFFFFF);
-        float gR = Math.min(rTmp.width(), rTmp.height()) * 0.42f;
-        float gCx = rTmp.centerX();
-        float gCy = rTmp.centerY() + gR * 0.10f;
-        rTmp3.set(gCx - gR, gCy - gR, gCx + gR, gCy + gR);
-        strokePaint.setShader(null);
-        strokePaint.setStrokeCap(Paint.Cap.ROUND);
-        strokePaint.setColor(0x28FFFFFF);
-        strokePaint.setStrokeWidth(Math.max(4f, gR * 0.055f));
-        canvas.drawArc(rTmp3, 140, 260, false, strokePaint);
-        float sweep = hasFix ? Math.min(260f, (fState[3] / 180f) * 260f) : 0f;
-        if (sweep > 1f) {
-            strokePaint.setColor(0xFF38B6FF);
-            canvas.drawArc(rTmp3, 140, sweep, false, strokePaint);
-        }
-        textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setTypeface(tfRegular);
-        textPaint.setColor(hasFix ? 0xFFFFFFFF : 0x80FFFFFF);
-        textPaint.setTextSize(gR * 0.86f);
-        canvasDrawCenteredText(canvas, hasFix ? String.valueOf(Math.round(fState[3])) : "--", gCx, gCy - gR * 0.04f);
-        textPaint.setColor(0xB8D2DCE6);
-        drawAutoFitCenteredLine(canvas, hasFix ? "กม./ชม." : "รอสัญญาณ GPS", gCx, gCy + gR * 0.58f, gR * 1.3f, gR * 0.17f, gR * 0.10f);
 
         drawInfoCard(canvas, R_DRIVE_INFO_CARD);
+        drawSpeedCard(canvas, R_DRIVE_SPEED_CARD);
 
         // Heading and coordinates
         setRect(rTmp, R_HEADING_CARD);
@@ -1856,8 +1812,7 @@ public final class LauncherView extends View {
         String title;
         if (overlayCode == 1) title = "ตั้งค่า";
         else if (overlayCode == 2) title = "แอปทั้งหมด (กดค้างเพื่อปักที่แถบปุ่ม)";
-        else if (overlayCode == 3) title = "เลือกแอปสำหรับปุ่มที่ " + (iState[2] + 1);
-        else if (overlayCode == 4) title = "เลือกแอปที่ใช้เปิด Android Auto";
+        else if (overlayCode == 3) title = "เลือกแอปสำหรับปุ่มที่ " + (iState[2] % DOCK_COLS + 1);
         else if (overlayCode == 5) title = "เลือกแอปปรับเสียงของจอ";
         else title = "เลือกแอปแผนที่";
 
@@ -2099,43 +2054,7 @@ public final class LauncherView extends View {
         float padX = r.height() * 0.32f;
         float txtSz = Math.min(r.height() * 0.32f, 22f * sc);
 
-        // 1. Toggle switch row
-        if (id == 202) {
-            boolean on = iState[16] == 1;
-            String title = "เปิดแผนที่เองในหน้า 2";
-
-            fillPaint.setShader(null);
-            fillPaint.setColor(on ? 0x2238B6FF : 0x18FFFFFF);
-            c.drawRoundRect(r, rad, rad, fillPaint);
-            strokePaint.setShader(null);
-            strokePaint.setColor(on ? 0x9938B6FF : 0x32FFFFFF);
-            strokePaint.setStrokeWidth(Math.max(1.1f, 1.2f * sc));
-            c.drawRoundRect(r, rad, rad, strokePaint);
-
-            // Real automotive pill switch on right
-            float swH = r.height() * 0.50f;
-            float swW = swH * 1.85f;
-            float swRight = r.right - padX;
-            float swLeft = swRight - swW;
-            rTmp3.set(swLeft, r.centerY() - swH * 0.5f, swRight, r.centerY() + swH * 0.5f);
-            fillPaint.setColor(on ? 0xFF38B6FF : 0x30FFFFFF);
-            c.drawRoundRect(rTmp3, swH * 0.5f, swH * 0.5f, fillPaint);
-            float thumbR = swH * 0.37f;
-            float thumbCx = on ? (swRight - swH * 0.5f) : (swLeft + swH * 0.5f);
-            fillPaint.setColor(on ? 0xFFFFFFFF : 0xCCD0D8E0);
-            c.drawCircle(thumbCx, r.centerY(), thumbR, fillPaint);
-
-            textPaint.setTypeface(tfRegular);
-            textPaint.setTextAlign(Paint.Align.LEFT);
-            textPaint.setColor(0xFFFFFFFF);
-            textPaint.setTextSize(txtSz);
-            float avail = Math.max(40f, swLeft - (r.left + padX) - padX * 0.6f);
-            CharSequence ell = TextUtils.ellipsize(title, textPaint, avail, TextUtils.TruncateAt.END);
-            canvasDrawCenteredText(c, ell.toString(), r.left + padX, r.centerY());
-            return;
-        }
-
-        // 2. Key-value rows: driver side, app pickers, Wi-Fi
+        // 1. Key-value rows: driver side, app pickers, Wi-Fi
         if (id == 201 || (id >= 203 && id <= 206)) {
             String key;
             String val;
@@ -2143,7 +2062,6 @@ public final class LauncherView extends View {
                 case 201: key = "เสียงของจอ"; val = strSnap[9]; break;
                 case 203: key = "แผนที่"; val = strSnap[11]; break;
                 case 204: key = "ฝั่งคนขับ"; val = iState[15] == 1 ? "ขวา" : "ซ้าย"; break;
-                case 205: key = "Android Auto"; val = strSnap[6].isEmpty() ? "ยังไม่ได้เลือก" : strSnap[6]; break;
                 default: key = "Wi-Fi"; val = iState[27] < 0 ? "ปิดอยู่" : (iState[27] == 0 ? "ไม่ได้ต่อ" : "ต่อแล้ว"); break;
             }
 
@@ -2202,9 +2120,9 @@ public final class LauncherView extends View {
             case 302: label = "นาฬิกา"; accent = (iState[17] == 1); badge = accent ? "24 ชม." : "12 ชม."; break;
             case 303: label = "อุณหภูมิ"; accent = (iState[18] == 1); badge = accent ? "°C" : "°F"; break;
             case 304: label = "ตั้งเป็นหน้า Home หลัก"; break;
-            case 305: label = "สิทธิ์อ่านเพลง"; break;
+            case 305: label = "สิทธิ์อ่านเพลง/นำทาง"; break;
             case 306: label = "ตั้งค่า Android"; break;
-            case 307: label = "คืนแถบปุ่มเริ่มต้น"; danger = true; break;
+            case 307: label = "คืนปุ่มหลักเริ่มต้น"; danger = true; break;
             default:  label = ""; break;
         }
 
@@ -2341,6 +2259,41 @@ public final class LauncherView extends View {
     // -------------------------------------------------------------------------
     // Minimalist Volume OSD, Toast, and Neutral Smoked-Glass Buttons
     // -------------------------------------------------------------------------
+
+    /** Transparent, touch-through view above everything else. */
+    static final class FloatingLayer extends View {
+        private final LauncherView owner;
+
+        FloatingLayer(LauncherView owner) {
+            super(owner.getContext());
+            this.owner = owner;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            owner.drawFloating(canvas);
+        }
+    }
+
+    String getMapPackage() {
+        return strSnap[10];
+    }
+
+    void attachLayers(MapPane map, FloatingLayer floating) {
+        this.mapPane = map;
+        this.floatingLayer = floating;
+    }
+
+    /** Keeps the map view and the floating layer in step with the frame state just read from Rust. */
+    private void syncLayers() {
+        if (mapPane == null) return;
+        float away = 1f - fState[0]; // 0 while Page 2 is fully showing
+        boolean visible = iState[1] == 0 && iState[32] == 0 && Math.abs(away) < 0.98f;
+        mapPane.update(visible, away * (rects[R_VIEWPORT + 2] + 24f * sc), Math.abs(away) < 0.005f, fState[4]);
+        boolean floatingNow = fState[5] > 0f || fState[6] > 0f;
+        if (floatingNow || floatingShown) floatingLayer.invalidate();
+        floatingShown = floatingNow;
+    }
 
     private void drawVolumeOsd(Canvas c) {
         float w = 260f * sc;

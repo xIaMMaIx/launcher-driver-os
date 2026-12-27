@@ -70,7 +70,7 @@ $versionName = [regex]::Match($buildScript, '--version-name "([^"]+)"').Groups[1
 
 Invoke-Native "$Tools\aapt2.exe" @('compile', '--dir', "$Main\res", '-o', "$Out\res.zip")
 Invoke-Native "$Tools\aapt2.exe" @('link', '-o', "$Out\unaligned.apk", '-I', $Jar,
-    '--manifest', "$Main\AndroidManifest.xml", '--java', "$Out\gen",
+    '-A', "$Main\assets", '--manifest', "$Main\AndroidManifest.xml", '--java', "$Out\gen",
     '--min-sdk-version', '25', '--target-sdk-version', '34',
     '--version-code', $versionCode, '--version-name', "$versionName-dev",
     '--debug-mode', '--auto-add-overlay', "$Out\res.zip")

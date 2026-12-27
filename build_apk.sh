@@ -56,6 +56,7 @@ mkdir -p "$BUILD_OUT/res_flat" "$BUILD_OUT/gen" "$BUILD_OUT/classes" "$BUILD_OUT
 "$BUILD_TOOLS/aapt2" link \
     -o "$BUILD_OUT/unaligned.apk" \
     -I "$PLATFORM_JAR" \
+    -A "$APP_MAIN/assets" \
     --manifest "$APP_MAIN/AndroidManifest.xml" \
     --java "$BUILD_OUT/gen" \
     --min-sdk-version 25 \
