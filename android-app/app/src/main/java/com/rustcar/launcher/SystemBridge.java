@@ -165,10 +165,201 @@ public final class SystemBridge {
                 }
             };
 
+    // Track playing on the phone. NWD's Bluetooth service announces it (title and artist only, no
+    // artwork), also while ZLink runs Android Auto, which publishes no media session of its own.
+    private static final String ACTION_NWD_PHONE_TRACK = "com.bt.ACTION_AVRCP_MUSIC_ID3";
+    private static final String ACTION_NWD_BT_CONNECTION = "com.bt.ACTION_BT_CONNECTION_CHANGE";
+    private static final String ZLINK_AUTO = "com.zjinnova.zlink/com.zjinnova.android.zlink.features.launcher.AutoActivity";
+    private String phoneTitle = "";
+    private String phoneArtist = "";
+    private long phoneTrackMs = 0L;
+
+    // Android Auto through ZLink (main thread only)
+    private static final String ACTION_ZLINK = "com.zjinnova.zlink";
+    private static final long PLAY_TOGGLE_HOLD_MS = 6000L; // ZLink reports a pause up to 4 s late
+    private ZlinkMediaClient zlinkMedia;
+    private volatile boolean aaConnected = false;
+    private boolean aaPlaying = false;
+    private boolean aaHasPlaybackStatus = false;
+    private String aaTitle = "";
+    private String aaArtist = "";
+    private String aaAlbum = "";
+    private Bitmap aaArt;
+    private int aaArtSeq = 0;
+    private long aaDurationMs = 0L;
+    private long aaPositionMs = 0L;
+    private long aaPositionAtMs = 0L;
+    private Boolean toggledPlaying; // what the driver just asked for, until the phone confirms it
+    private long toggledUntilMs = 0L;
+
+    public boolean isAndroidAutoConnected() {
+        return aaConnected;
+    }
+
+    /** The media card's header button: straight into Android Auto while a phone is connected. */
+    public void openPlayer(String pkg) {
+        if (aaConnected && launchPackage(ZLINK_AUTO)) return;
+        openMediaApp(pkg);
+    }
+
+    private void startZlinkMedia() {
+        if (zlinkMedia != null) return;
+        try {
+            appCtx.getPackageManager().getApplicationInfo(ACTION_ZLINK, 0);
+        } catch (PackageManager.NameNotFoundException e) {
+            return;
+        }
+        zlinkMedia = new ZlinkMediaClient(new ZlinkMediaClient.Listener() {
+            @Override
+            public void onPlayback(boolean playing, int positionSec) {
+                boolean changed = !aaConnected || playing != aaPlaying || !aaHasPlaybackStatus;
+                aaConnected = true;
+                aaHasPlaybackStatus = true;
+                aaPositionMs = positionSec * 1000L;
+                aaPositionAtMs = SystemClock.elapsedRealtime();
+                if (changed) setAaPlaying(playing);
+            }
+
+            @Override
+            public void onTrack(String title, String artist, String album, int durationSec, Bitmap art) {
+                boolean sameTrack = title.equals(aaTitle) && artist.equals(aaArtist);
+                aaConnected = true;
+                aaTitle = title;
+                aaArtist = artist;
+                aaAlbum = album;
+                aaDurationMs = durationSec * 1000L;
+                if (!sameTrack) {
+                    aaPositionMs = 0L;
+                    aaPositionAtMs = SystemClock.elapsedRealtime();
+                }
+                if (art != null || !sameTrack) {
+                    aaArt = art != null ? cropSquareBitmap(art, 320) : null;
+                    aaArtSeq++;
+                }
+                phoneTrackMs = SystemClock.elapsedRealtime();
+                pushCurrentMediaState();
+            }
+
+            @Override
+            public void onClosed() {
+                resetAndroidAuto();
+            }
+        });
+    }
+
+    private void onZlinkBroadcast(Intent intent) {
+        String status = safeStr(intent.getStringExtra("status"));
+        switch (status) {
+            case "CONNECTED":
+                if (!safeStr(intent.getStringExtra("phoneMode")).startsWith("auto")) return;
+                aaConnected = true;
+                phoneTrackMs = SystemClock.elapsedRealtime();
+                pushCurrentMediaState();
+                break;
+            case "DISCONNECT":
+                resetAndroidAuto();
+                break;
+            case "MAIN_AUDIO_START":
+            case "MAIN_AUDIO_STOP":
+                // Later than the playback messages, so only used while there are none
+                if (aaConnected && !aaHasPlaybackStatus) setAaPlaying(status.endsWith("START"));
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void setAaPlaying(boolean playing) {
+        aaPlaying = playing;
+        if (playing) phoneTrackMs = SystemClock.elapsedRealtime();
+        if (toggledPlaying != null && toggledPlaying == playing) toggledPlaying = null;
+        pushCurrentMediaState();
+    }
+
+    private void resetAndroidAuto() {
+        aaConnected = false;
+        aaPlaying = false;
+        aaHasPlaybackStatus = false;
+        aaTitle = "";
+        aaArtist = "";
+        aaAlbum = "";
+        aaArt = null;
+        aaDurationMs = 0L;
+        toggledPlaying = null;
+        pushCurrentMediaState();
+    }
+
+    private boolean isPhonePlaying() {
+        if (toggledPlaying != null && SystemClock.elapsedRealtime() < toggledUntilMs) return toggledPlaying;
+        toggledPlaying = null;
+        return aaConnected ? aaPlaying : audioManager != null && audioManager.isMusicActive();
+    }
+
+    private void pushPhoneTrack() {
+        boolean playing = isPhonePlaying();
+        if (!aaConnected) {
+            // Plain Bluetooth: title and artist only
+            NativeBridge.nativeUpdateMedia(phoneTitle, phoneArtist, "", "", playing, 0f, 0L, 0L);
+            resolveAlbumArtAsync("", phoneTitle, null, null);
+            listener.onSystemStateUpdated();
+            return;
+        }
+        long pos = aaPositionMs;
+        if (playing && aaPositionAtMs > 0L) pos += SystemClock.elapsedRealtime() - aaPositionAtMs;
+        if (aaDurationMs > 0L) pos = Math.min(pos, aaDurationMs);
+        float progress = aaDurationMs > 0L ? (float) pos / (float) aaDurationMs : 0f;
+        NativeBridge.nativeUpdateMedia(aaTitle.isEmpty() ? "Android Auto" : aaTitle, aaArtist, aaAlbum,
+                ZLINK_AUTO, playing, progress, pos, aaDurationMs);
+        String artKey = "aa|" + (aaArt != null ? aaArtSeq : 0);
+        if (!artKey.equals(currentArtKey)) {
+            currentArtKey = artKey;
+            currentArtRequestId++;
+            listener.onAlbumArtUpdated(aaArt);
+        }
+        listener.onSystemStateUpdated();
+        if (isResumed && playing && aaDurationMs > 0L) {
+            mainHandler.postDelayed(mediaProgressTicker, 1000L);
+        }
+    }
+    private long localPlayingMs = 0L;
+
+    /** The phone's track is shown unless an app on this unit is playing, or played more recently. */
+    private boolean isPhoneTrackCurrent() {
+        MediaController mc = activeMediaController;
+        if (mc != null && isStatePlaying(mc.getPlaybackState())) {
+            localPlayingMs = SystemClock.elapsedRealtime();
+            return false;
+        }
+        return (aaConnected || !phoneTitle.isEmpty()) && phoneTrackMs > localPlayingMs;
+    }
+
+    private void onPhoneBroadcast(Intent intent) {
+        if (ACTION_NWD_PHONE_TRACK.equals(intent.getAction())) {
+            phoneTitle = safeStr(intent.getStringExtra("extra_avrcp_id3_title"));
+            phoneArtist = safeStr(intent.getStringExtra("extra_avrcp_id3_artist"));
+            phoneTrackMs = SystemClock.elapsedRealtime();
+        } else {
+            android.os.Bundle extras = intent.getExtras();
+            Object event = extras != null ? extras.get("extra_bt_connection_event") : null;
+            if (!(event instanceof Number) || ((Number) event).intValue() != 0) return;
+            phoneTitle = "";
+            phoneArtist = "";
+        }
+        pushCurrentMediaState();
+    }
+
     private final BroadcastReceiver mediaBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
+            if (ACTION_ZLINK.equals(intent.getAction())) {
+                onZlinkBroadcast(intent);
+                return;
+            }
+            if (intent.getAction().startsWith("com.bt.")) {
+                onPhoneBroadcast(intent);
+                return;
+            }
             String track = safeStr(intent.getStringExtra("track"));
             if (track.isEmpty()) track = safeStr(intent.getStringExtra("title"));
             String artist = safeStr(intent.getStringExtra("artist"));
@@ -545,6 +736,10 @@ public final class SystemBridge {
         pauseLocationUpdates();
         unregisterPowerAndAccReceiver();
         unregisterMediaBroadcastReceiver();
+        if (zlinkMedia != null) {
+            zlinkMedia.close();
+            zlinkMedia = null;
+        }
         unregisterBluetoothTelemetryReceiver();
         unregisterWifiTrackers();
         closeBluetoothProfiles();
@@ -568,6 +763,7 @@ public final class SystemBridge {
             Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
             mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
             List<ResolveInfo> list = pm.queryIntentActivities(mainIntent, 0);
+            HashMap<String, Intent> mainIntents = new HashMap<>();
             if (list != null) {
                 for (ResolveInfo ri : list) {
                     if (ri.activityInfo == null) continue;
@@ -576,9 +772,19 @@ public final class SystemBridge {
                     CharSequence lblCs = ri.loadLabel(pm);
                     String lbl = lblCs != null ? lblCs.toString().trim() : pkg;
                     boolean isSys = (ri.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                    if (!found.containsKey(pkg)) {
-                        found.put(pkg, new AppEntry(pkg, lbl, isSys));
+                    // Apps such as ZLink have several icons (CarPlay, Android Auto, mirroring). The one
+                    // Android opens by default keeps the plain package id, the others add their activity.
+                    Intent main = mainIntents.get(pkg);
+                    if (main == null) {
+                        main = pm.getLaunchIntentForPackage(pkg);
+                        if (main == null) main = mainIntent;
+                        mainIntents.put(pkg, main);
                     }
+                    ComponentName cn = new ComponentName(pkg, ri.activityInfo.name);
+                    if (REBOOT_ACTIVITY.equals(ri.activityInfo.name)) rebootComponent = cn;
+                    boolean isMain = main.getComponent() == null || cn.equals(main.getComponent());
+                    String id = isMain ? pkg : cn.flattenToString();
+                    if (!found.containsKey(id)) found.put(id, new AppEntry(id, lbl, isSys));
                 }
             }
 
@@ -640,6 +846,31 @@ public final class SystemBridge {
         }
     }
 
+    /** NWD head units ship a restart tool; ordinary apps may not reboot Android themselves. */
+    private static final String REBOOT_ACTIVITY = "com.nwd.tools.reboot.RebootActivity";
+    private volatile ComponentName rebootComponent;
+
+    public boolean canReboot() {
+        return rebootComponent != null;
+    }
+
+    public void reboot() {
+        try {
+            appCtx.startActivity(new Intent(Intent.ACTION_MAIN)
+                    .setComponent(rebootComponent)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) {
+            Log.w("SystemBridge", "Cannot open the restart tool", t);
+        }
+    }
+
+    /** Launch intent for an app id: a package name, or "package/activity" for an extra icon. */
+    private static Intent launchIntentFor(PackageManager pm, String id) {
+        ComponentName cn = ComponentName.unflattenFromString(id);
+        if (cn == null) return pm.getLaunchIntentForPackage(id);
+        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(cn);
+    }
+
     public Bitmap getAppIcon(final String pkg) {
         if (pkg == null || pkg.isEmpty() || pkg.startsWith("internal://")) {
             return null;
@@ -653,13 +884,13 @@ public final class SystemBridge {
                     PackageManager pm = appCtx.getPackageManager();
                     Drawable d = null;
                     try {
-                        Intent li = pm.getLaunchIntentForPackage(pkg);
+                        Intent li = launchIntentFor(pm, pkg);
                         if (li != null && li.getComponent() != null) {
                             d = pm.getActivityIcon(li.getComponent());
                         }
                     } catch (Throwable ignored) {}
                     if (d == null) {
-                        d = pm.getApplicationIcon(pkg);
+                        d = pm.getApplicationIcon(pkg.split("/")[0]);
                     }
                     Bitmap bmp = drawableToSmallBitmap(d, 192);
                     if (bmp != null) {
@@ -701,7 +932,7 @@ public final class SystemBridge {
         if (pkg == null || pkg.isEmpty()) return false;
         try {
             PackageManager pm = appCtx.getPackageManager();
-            Intent i = pm.getLaunchIntentForPackage(pkg);
+            Intent i = launchIntentFor(pm, pkg);
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 appCtx.startActivity(i);
@@ -944,6 +1175,9 @@ public final class SystemBridge {
         if (mediaBroadcastRegistered) return;
         try {
             IntentFilter f = new IntentFilter();
+            f.addAction(ACTION_ZLINK);
+            f.addAction(ACTION_NWD_PHONE_TRACK);
+            f.addAction(ACTION_NWD_BT_CONNECTION);
             f.addAction("com.android.music.metachanged");
             f.addAction("com.android.music.playstatechanged");
             f.addAction("com.android.music.playbackcomplete");
@@ -961,6 +1195,7 @@ public final class SystemBridge {
                 appCtx.registerReceiver(mediaBroadcastReceiver, f);
             }
             mediaBroadcastRegistered = true;
+            startZlinkMedia();
         } catch (Throwable ignored) {}
     }
 
@@ -1100,6 +1335,11 @@ public final class SystemBridge {
     private void pushCurrentMediaState() {
         mainHandler.removeCallbacks(mediaProgressTicker);
 
+        if (isPhoneTrackCurrent()) {
+            pushPhoneTrack();
+            return;
+        }
+
         MediaController mc = activeMediaController;
 
         // Tier 2 check: if no MediaSession controller is active, inspect active media notifications
@@ -1225,6 +1465,10 @@ public final class SystemBridge {
     }
 
     private boolean pushProgressOnlyIfPlaying() {
+        if (isPhoneTrackCurrent()) {
+            pushPhoneTrack(); // schedules the next tick itself
+            return false;
+        }
         MediaController mc = activeMediaController;
         if (mc == null) return false;
         PlaybackState ps = mc.getPlaybackState();
@@ -1466,6 +1710,10 @@ public final class SystemBridge {
     }
 
     public void mediaSeekTo(long positionMs) {
+        if (isPhoneTrackCurrent()) {
+            pushCurrentMediaState(); // the phone cannot be told to seek: put the bar back
+            return;
+        }
         long target = Math.max(0L, positionMs);
         if (activeMediaController != null) {
             try {
@@ -1488,7 +1736,7 @@ public final class SystemBridge {
     }
 
     public void mediaControl(int action) {
-        if (activeMediaController != null) {
+        if (activeMediaController != null && !isPhoneTrackCurrent()) {
             try {
                 MediaController.TransportControls tc = activeMediaController.getTransportControls();
                 if (action == NativeBridge.ACTION_MEDIA_PREV) {
@@ -1507,6 +1755,14 @@ public final class SystemBridge {
                     return;
                 }
             } catch (Throwable ignored) {}
+        }
+
+        if (action == NativeBridge.ACTION_MEDIA_PLAY_PAUSE && isPhoneTrackCurrent()) {
+            // Show the driver's choice at once; the phone's own report corrects it if it did not happen
+            toggledPlaying = !isPhonePlaying();
+            toggledUntilMs = SystemClock.elapsedRealtime() + PLAY_TOGGLE_HOLD_MS;
+            pushCurrentMediaState();
+            mainHandler.postDelayed(this::pushCurrentMediaState, PLAY_TOGGLE_HOLD_MS + 50L);
         }
 
         // Universal Android 7.1+ fallback via AudioManager media key dispatch

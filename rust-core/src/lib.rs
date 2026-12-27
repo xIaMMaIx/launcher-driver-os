@@ -357,7 +357,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
     let buf = with_engine(|e| {
         let l = &e.layout;
         // Order is mirrored by the R_* constants in LauncherView.java
-        let mut v = Vec::with_capacity(168);
+        let mut v = Vec::with_capacity(172);
         push_rect(&mut v, l.sidebar); // 0
         l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..24
         push_rect(&mut v, l.page_viewport); // 24
@@ -387,6 +387,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         push_rect(&mut v, l.modal_close_btn); // 156
         push_rect(&mut v, l.modal_content); // 160..164
         push_rect(&mut v, l.media_open_btn); // 164..168
+        push_rect(&mut v, l.app_reboot_btn); // 168..172
         v
     });
     write_float_array(env, out_arr, &buf)
@@ -1026,6 +1027,15 @@ mod tests {
         engine.on_touch(2, r2.cx(), r2.cy(), 350);
         assert_eq!(engine.overlay, Overlay::AppDrawer);
 
+        // Reboot sits clear of the close button and only asks Java, keeping the drawer open
+        let rb = engine.layout.app_reboot_btn;
+        assert!(rb.right() < engine.layout.modal_close_btn.x);
+        assert!(rb.bottom() <= engine.layout.modal_content.y);
+        engine.on_touch(0, rb.cx(), rb.cy(), 360);
+        engine.on_touch(2, rb.cx(), rb.cy(), 380);
+        assert_eq!(engine.pop_action().expect("Expected REBOOT action").kind, state::action_kind::REBOOT);
+        assert_eq!(engine.overlay, Overlay::AppDrawer);
+
         // Tap rail[2] (Recent Apps) -> closes overlay, stays on Page 1, and emits OPEN_RECENTS
         let r1 = engine.layout.sidebar_items[2];
         engine.on_touch(0, r1.cx(), r1.cy(), 400);
@@ -1151,12 +1161,12 @@ mod tests {
             assert_eq!(act.arg, "com.spotify.music");
             assert!(engine.pop_action().is_none());
 
-            // The open button does the same, including just outside it in the card corner
+            // The open button has its own action, including just outside it in the card corner
             let open = engine.layout.media_open_btn;
             for (x, y) in [(open.cx(), open.cy()), (open.right() + 2.0, open.y - 2.0)] {
                 engine.on_touch(0, x, y, 160);
                 engine.on_touch(2, x, y, 180);
-                assert_eq!(engine.pop_action().unwrap().kind, state::action_kind::OPEN_MEDIA_APP);
+                assert_eq!(engine.pop_action().unwrap().kind, state::action_kind::OPEN_PLAYER);
             }
 
             // 2. Tapping song title / metadata region inside media_card must NOT open music app

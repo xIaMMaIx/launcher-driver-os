@@ -69,6 +69,8 @@ pub mod action_kind {
     pub const MEDIA_SEEK: i32 = 22;
     pub const OPEN_RECENTS: i32 = 23;
     pub const OPEN_WIFI: i32 = 24;
+    pub const REBOOT: i32 = 25;
+    pub const OPEN_PLAYER: i32 = 26;
 }
 
 #[derive(Debug, Clone)]
@@ -881,7 +883,12 @@ impl LauncherEngine {
         // The whole header corner opens the player, so the small button is easy to hit
         let (card, open) = (self.layout.media_card, self.layout.media_open_btn);
         let on_open = card.contains(x, y) && x >= open.x - open.h * 0.3 && y <= open.bottom() + open.h * 0.2;
-        if on_open || self.layout.album_art.contains(x, y) {
+        if on_open {
+            // Java opens Android Auto instead while a phone is connected
+            self.push_action(action_kind::OPEN_PLAYER, self.media.package_name.clone());
+            return;
+        }
+        if self.layout.album_art.contains(x, y) {
             self.push_action(action_kind::OPEN_MEDIA_APP, self.media.package_name.clone());
             return;
         }
@@ -1134,6 +1141,11 @@ impl LauncherEngine {
                 }
             }
             Overlay::AppDrawer => {
+                if self.layout.app_reboot_btn.contains(x, y) {
+                    // Java asks for confirmation, and ignores this where it cannot reboot
+                    self.push_action(action_kind::REBOOT, String::new());
+                    return;
+                }
                 if let Some(idx) = self.hit_app_grid_item(x, y) {
                     if let Some(app) = self.installed_apps.get(idx).cloned() {
                         self.overlay = Overlay::None;

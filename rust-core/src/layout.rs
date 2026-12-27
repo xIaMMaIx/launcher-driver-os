@@ -107,6 +107,7 @@ pub struct Layout {
     // --- Modal / Overlay Panel ---
     pub modal_panel: Rect,
     pub modal_close_btn: Rect,
+    pub app_reboot_btn: Rect,
     pub modal_content: Rect,
 }
 
@@ -275,6 +276,15 @@ impl Layout {
             close_sz,
             close_sz,
         );
+        // Reboot pill in the app drawer header, left of the close button
+        let reboot_h = close_sz * 0.78;
+        let reboot_w = reboot_h * 2.9;
+        let app_reboot_btn = Rect::new(
+            modal_close_btn.x - reboot_w - h * 0.03,
+            modal_close_btn.cy() - reboot_h * 0.5,
+            reboot_w,
+            reboot_h,
+        );
         let hdr_h = close_sz + h * 0.036;
         let modal_content = Rect::new(
             modal_panel.x + h * 0.03,
@@ -315,6 +325,7 @@ impl Layout {
             map_launch_btn,
             modal_panel,
             modal_close_btn,
+            app_reboot_btn,
             modal_content,
         }
     }

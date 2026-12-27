@@ -361,6 +361,19 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             case NativeBridge.ACTION_OPEN_RECENTS:
                 systemBridge.openRecentApps();
                 break;
+            case NativeBridge.ACTION_OPEN_PLAYER:
+                systemBridge.openPlayer(arg);
+                break;
+            case NativeBridge.ACTION_REBOOT:
+                if (systemBridge.canReboot()) {
+                    new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("รีบูตจอรถ?")
+                            .setMessage("เพลงและ Android Auto จะหยุดจนกว่าจอจะเปิดใหม่")
+                            .setPositiveButton("รีบูต", (d, w) -> systemBridge.reboot())
+                            .setNegativeButton("ยกเลิก", null)
+                            .show();
+                }
+                break;
             case NativeBridge.ACTION_OPEN_WIFI:
                 systemBridge.openWifiSettings();
                 break;

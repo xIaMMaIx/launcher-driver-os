@@ -37,6 +37,8 @@ public final class NativeBridge {
     public static final int ACTION_MEDIA_SEEK = 22;
     public static final int ACTION_OPEN_RECENTS = 23;
     public static final int ACTION_OPEN_WIFI = 24;
+    public static final int ACTION_REBOOT = 25;
+    public static final int ACTION_OPEN_PLAYER = 26;
 
     public static final String INTERNAL_RADIO_PKG = "internal://radio";
     public static final String INTERNAL_USB_MUSIC_PKG = "internal://usb_music";

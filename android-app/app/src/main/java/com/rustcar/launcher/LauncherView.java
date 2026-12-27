@@ -48,8 +48,8 @@ public final class LauncherView extends View {
     private static final int R_INFO_CARD = 84, R_SPEED_CARD = 88;
     private static final int R_DOCK = 92, R_DOCK_SLOTS = 96, R_DOCK_DELETE = 116;
     private static final int R_MAP_CARD = 136, R_DRIVE_INFO_CARD = 140, R_HEADING_CARD = 144, R_MAP_BTN = 148;
-    private static final int R_MODAL = 152, R_MODAL_CLOSE = 156, R_MODAL_CONTENT = 160;
-    private static final int RECT_FLOATS = 168;
+    private static final int R_MODAL = 152, R_MODAL_CLOSE = 156, R_MODAL_CONTENT = 160, R_APP_REBOOT = 168;
+    private static final int RECT_FLOATS = 172;
 
     private static final int PAGE_COUNT = 2;
     private static final int DOCK_COLS = 5;
@@ -753,14 +753,21 @@ public final class LauncherView extends View {
         float cy = rTmp2.centerY();
         float openLeft = rTmp2.left;
         float r = rTmp2.height() * 0.5f;
-        strokePaint.setShader(null);
-        strokePaint.setColor(0x90FFFFFF);
-        strokePaint.setStrokeWidth(Math.max(1.2f, 1.3f * sc));
-        canvas.drawRoundRect(rTmp2, r, r, strokePaint);
+        boolean auto = bridge.isAndroidAutoConnected();
+        if (auto) {
+            fillPaint.setShader(null);
+            fillPaint.setColor(0xFFD3ECF9);
+            canvas.drawRoundRect(rTmp2, r, r, fillPaint);
+        } else {
+            strokePaint.setShader(null);
+            strokePaint.setColor(0x90FFFFFF);
+            strokePaint.setStrokeWidth(Math.max(1.2f, 1.3f * sc));
+            canvas.drawRoundRect(rTmp2, r, r, strokePaint);
+        }
         textPaint.setTypeface(tfRegular);
         textPaint.setTextAlign(Paint.Align.CENTER);
-        textPaint.setColor(0xFFFFFFFF);
-        drawAutoFitCenteredLine(canvas, "เปิดแอป", rTmp2.centerX(), cy, rTmp2.width() - r, cardH * 0.060f, cardH * 0.046f);
+        textPaint.setColor(auto ? 0xFF0B3A55 : 0xFFFFFFFF);
+        drawAutoFitCenteredLine(canvas, auto ? "Android Auto" : "เปิดแอป", rTmp2.centerX(), cy, rTmp2.width() - r, cardH * 0.060f, cardH * 0.046f);
 
         float x = rects[R_ALBUM_ART];
         Bitmap icon = pkg.isEmpty() ? null : bridge.getAppIcon(pkg);
@@ -1837,6 +1844,20 @@ public final class LauncherView extends View {
         textPaint.setTextSize(titleSz);
         canvasDrawCenteredText(canvas, title, rects[R_MODAL_CONTENT], rTmp2.centerY());
         textPaint.setTypeface(tfRegular);
+
+        if (overlayCode == 2 && bridge.canReboot()) {
+            setRect(rTmp3, R_APP_REBOOT);
+            float r = rTmp3.height() * 0.5f;
+            fillPaint.setColor(0x26FF6B5E);
+            canvas.drawRoundRect(rTmp3, r, r, fillPaint);
+            strokePaint.setColor(0x88FF6B5E);
+            strokePaint.setStrokeWidth(Math.max(1f, 1.2f * sc));
+            canvas.drawRoundRect(rTmp3, r, r, strokePaint);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setColor(0xFFFFB4AC);
+            textPaint.setTextSize(rTmp3.height() * 0.48f);
+            canvasDrawCenteredText(canvas, "รีบูตจอ", rTmp3.centerX(), rTmp3.centerY());
+        }
 
         if (overlayCode == 1) {
             float titleW = textPaint.measureText(title);
