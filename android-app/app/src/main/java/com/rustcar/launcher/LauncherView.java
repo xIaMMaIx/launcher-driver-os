@@ -472,12 +472,7 @@ public final class LauncherView extends View {
         }
 
         boolean pictureSkin = isWallpaperSkin();
-        if (pictureSkin && bgMode != 0) {
-            fillPaint.setColor(0xFF000000);
-            fillPaint.setShader(topShade);
-            canvas.drawRect(0, 0, w, h * 0.42f, fillPaint);
-            fillPaint.setShader(null);
-        }
+        if (bgMode != 0) drawPictureShade(canvas);
 
         // 2. Icon-only rail on the driver side
         if (!pictureSkin) drawRail(canvas);
@@ -512,6 +507,27 @@ public final class LauncherView extends View {
             if (pictureSkin) drawRail(canvas); // still usable, so not dimmed
         }
 
+    }
+
+    /** Darkens the top of the picture so the clock stays readable. */
+    void drawPictureShade(Canvas canvas) {
+        if (!isWallpaperSkin()) return;
+        fillPaint.setColor(0xFF000000);
+        fillPaint.setShader(topShade);
+        canvas.drawRect(0, 0, getWidth(), getHeight() * 0.42f, fillPaint);
+        fillPaint.setShader(null);
+    }
+
+    /** The first page without its background, for {@link WallpaperEditor}. */
+    void drawHomePreview(Canvas canvas) {
+        if (isWallpaperSkin()) {
+            drawPictureHome(canvas);
+            drawPictureBar(canvas);
+        } else {
+            drawRail(canvas);
+            drawPage1Home(canvas);
+            drawBottomBar(canvas);
+        }
     }
 
     /** Volume OSD and toast, drawn by {@link FloatingLayer} so they also appear above the live map. */

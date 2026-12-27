@@ -52,6 +52,7 @@ final class WallpaperPicker {
         void onPicked(Uri uri);
         void onPermissionNeeded(String permission);
         void onOtherApp();
+        void onAdjustCurrent();
     }
 
     private static final int MAX_PICTURES = 600;
@@ -71,7 +72,7 @@ final class WallpaperPicker {
     private final int unit; // 1% of the screen height
     private final int thumbH;
 
-    WallpaperPicker(Activity activity, Callback callback) {
+    WallpaperPicker(Activity activity, boolean canAdjust, Callback callback) {
         this.activity = activity;
         this.callback = callback;
         View decor = activity.getWindow().getDecorView();
@@ -100,6 +101,17 @@ final class WallpaperPicker {
                 callback.onOtherApp();
             });
             header.addView(other);
+        }
+        if (canAdjust) {
+            TextView adjust = button("ปรับรูปที่ใช้อยู่");
+            adjust.setOnClickListener(v -> {
+                close();
+                callback.onAdjustCurrent();
+            });
+            LinearLayout.LayoutParams adjustLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            adjustLp.leftMargin = unit * 2;
+            header.addView(adjust, adjustLp);
         }
         TextView close = button("ปิด");
         close.setOnClickListener(v -> close());
@@ -243,9 +255,11 @@ final class WallpaperPicker {
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            Bitmap b;
             try (InputStream in = open(uri)) {
-                return BitmapFactory.decodeStream(in, null, opts);
+                b = BitmapFactory.decodeStream(in, null, opts);
             }
+            return b == null ? null : WallpaperStore.upright(activity, uri, b);
         } catch (Throwable t) {
             return null;
         }

@@ -32,6 +32,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     private static final int REQ_PERMISSIONS = 402;
     private static final int REQ_PICTURES = 403;
     private WallpaperPicker wallpaperPicker;
+    private WallpaperEditor wallpaperEditor;
+    private WallpaperStore wallpaperStore;
+    private FrameLayout rootLayout;
 
     private LauncherView launcherView;
     private MapPane mapPane;
@@ -85,7 +88,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         launcherView.attachLayers(mapPane, floating);
         CarNotificationListener.setNavigationCallback(
                 info -> handler.post(() -> mapPane.setNavigation(info)));
+        wallpaperStore = new WallpaperStore(this);
         FrameLayout root = new FrameLayout(this);
+        rootLayout = root;
         root.addView(launcherView);
         root.addView(mapPane);
         root.addView(floating);
@@ -99,6 +104,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        closeWallpaperEditor();
         // Pressing hardware Home button returns smoothly to Page 1!
         NativeBridge.nativeOnHomePressed();
         if (launcherView != null) {
@@ -167,6 +173,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
     @Override
     public void onBackPressed() {
+        if (closeWallpaperEditor()) return;
         // Handled by Rust: closes overlays / edit mode / returns to Page 1
         NativeBridge.nativeOnBackPressed();
         if (launcherView != null) {
@@ -265,26 +272,64 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_WALLPAPER && resultCode == RESULT_OK && data != null) {
-            applyWallpaper(data.getData());
+            editWallpaper(data.getData(), false);
         }
     }
 
-    private void applyWallpaper(Uri uri) {
-        if (uri == null || systemBridge == null || launcherView == null) return;
-        launcherView.syncFromRust(); // the skin may have changed in the touch that brought us here
+    /** Opens the framing screen for a picture; nothing changes until the user accepts it. */
+    private void editWallpaper(Uri uri, boolean current) {
+        if (uri == null || launcherView == null) return;
+        final boolean pictureSkin = launcherView.isWallpaperSkin();
+        new Thread(() -> {
+            android.graphics.Bitmap picture = wallpaperStore.load(uri);
+            handler.post(() -> {
+                if (picture == null) {
+                    Toast.makeText(this, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (launcherView.isWallpaperSkin() != pictureSkin) return;
+                closeWallpaperEditor();
+                wallpaperEditor = new WallpaperEditor(this, launcherView, picture,
+                        current ? wallpaperStore.savedFraming(pictureSkin) : new WallpaperStore.Framing(),
+                        new WallpaperEditor.Callback() {
+                            @Override
+                            public void onDone(WallpaperStore.Framing framing) {
+                                closeWallpaperEditor();
+                                saveWallpaper(uri, picture, framing, pictureSkin);
+                            }
+
+                            @Override
+                            public void onCancel() {
+                                closeWallpaperEditor();
+                            }
+                        });
+                rootLayout.addView(wallpaperEditor);
+            });
+        }).start();
+    }
+
+    private boolean closeWallpaperEditor() {
+        if (wallpaperEditor == null) return false;
+        rootLayout.removeView(wallpaperEditor);
+        wallpaperEditor = null;
+        return true;
+    }
+
+    /** @param loaded the decoded picture, or null to read it first */
+    private void saveWallpaper(Uri uri, android.graphics.Bitmap loaded, WallpaperStore.Framing framing, boolean pictureSkin) {
         android.graphics.Point screen = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(screen);
         final int w = Math.max(screen.x, screen.y);
         final int h = Math.min(screen.x, screen.y);
-        final boolean pictureSkin = launcherView.isWallpaperSkin();
         new Thread(() -> {
-            String savedPath = systemBridge.importWallpaperUri(uri, w, h, pictureSkin);
+            android.graphics.Bitmap picture = loaded != null ? loaded : wallpaperStore.load(uri);
+            String savedPath = picture == null ? null : wallpaperStore.save(uri, picture, framing, w, h, pictureSkin);
             handler.post(() -> {
                 if (savedPath == null) {
-                    Toast.makeText(this, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "บันทึกรูปนี้ไม่ได้ ลองรูปอื่น", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                // The skin may have been switched while the picture was loading
+                // The skin may have been switched while the picture was being saved
                 if (launcherView.isWallpaperSkin() != pictureSkin) return;
                 NativeBridge.nativeSetCustomBgImage(savedPath);
                 launcherView.drainRustActions();
@@ -296,10 +341,17 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
     private void openWallpaperPicker() {
         if (wallpaperPicker != null) wallpaperPicker.close();
-        wallpaperPicker = new WallpaperPicker(this, new WallpaperPicker.Callback() {
+        launcherView.syncFromRust(); // the skin may have changed in the touch that brought us here
+        final Uri current = wallpaperStore.current(launcherView.isWallpaperSkin());
+        wallpaperPicker = new WallpaperPicker(this, current != null, new WallpaperPicker.Callback() {
             @Override
             public void onPicked(Uri uri) {
-                applyWallpaper(uri);
+                editWallpaper(uri, false);
+            }
+
+            @Override
+            public void onAdjustCurrent() {
+                editWallpaper(current, true);
             }
 
             @Override
@@ -405,7 +457,8 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 }
                 break;
             case NativeBridge.ACTION_USE_BUILTIN_WALLPAPER:
-                applyWallpaper(WallpaperPicker.DEFAULT);
+                launcherView.syncFromRust(); // the skin may have changed in the touch that brought us here
+                saveWallpaper(WallpaperPicker.DEFAULT, null, new WallpaperStore.Framing(), launcherView.isWallpaperSkin());
                 break;
             case NativeBridge.ACTION_REBOOT:
                 if (systemBridge.canReboot()) {

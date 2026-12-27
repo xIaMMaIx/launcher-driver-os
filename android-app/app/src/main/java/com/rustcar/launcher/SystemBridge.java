@@ -56,7 +56,6 @@ import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
@@ -2550,67 +2549,6 @@ public final class SystemBridge {
             return Double.parseDouble(json.substring(start, end));
         } catch (Throwable ignored) {
             return fallback;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Safe Memory-Bounded Wallpaper Import (never OOMs 1GB Android 7.1!)
-    // -------------------------------------------------------------------------
-
-    private InputStream openPicture(Uri uri) throws java.io.IOException {
-        return WallpaperPicker.DEFAULT.equals(uri)
-                ? appCtx.getAssets().open(WallpaperPicker.DEFAULT_ASSET)
-                : appCtx.getContentResolver().openInputStream(uri);
-    }
-
-    /** @param pictureSkin keep the picture's own brightness; the glass skin darkens it behind its panels */
-    public String importWallpaperUri(Uri uri, int targetW, int targetH, boolean pictureSkin) {
-        int tw = Math.max(640, Math.min(targetW, 1920));
-        int th = Math.max(360, Math.min(targetH, 1080));
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            try (InputStream is = openPicture(uri)) {
-                if (is == null) return null;
-                BitmapFactory.decodeStream(is, null, bounds);
-            }
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-
-            int sample = 1;
-            while ((bounds.outWidth / (sample * 2)) >= tw && (bounds.outHeight / (sample * 2)) >= th) {
-                sample *= 2;
-            }
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap decoded;
-            try (InputStream is = openPicture(uri)) {
-                if (is == null) return null;
-                decoded = BitmapFactory.decodeStream(is, null, opts);
-            }
-            if (decoded == null) return null;
-
-            // Center-crop to exact target screen aspect ratio
-            Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(out);
-            float scale = Math.max((float) tw / decoded.getWidth(), (float) th / decoded.getHeight());
-            float sw = decoded.getWidth() * scale;
-            float sh = decoded.getHeight() * scale;
-            android.graphics.RectF dst = new android.graphics.RectF((tw - sw) * 0.5f, (th - sh) * 0.5f, (tw + sw) * 0.5f, (th + sh) * 0.5f);
-            c.drawBitmap(decoded, null, dst, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
-            decoded.recycle();
-
-            // Apply Rust vignette scrim so dashboard text remains crisp!
-            if (!pictureSkin) NativeBridge.nativeRenderBackground(out, 6);
-
-            File outFile = new File(appCtx.getFilesDir(), pictureSkin ? "custom_bg_picture.jpg" : "custom_bg.jpg");
-            try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                out.compress(Bitmap.CompressFormat.JPEG, 88, fos);
-            }
-            out.recycle();
-            return outFile.getAbsolutePath();
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
