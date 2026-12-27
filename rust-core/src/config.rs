@@ -112,7 +112,6 @@ pub struct LauncherConfig {
     pub map_package: String,
     pub map_label: String,
     pub phone_package: String,
-    pub voice_package: String,
     pub use_24h: bool,
     pub use_celsius: bool,
 }
@@ -141,7 +140,6 @@ impl Default for LauncherConfig {
             map_package: String::new(),
             map_label: String::new(),
             phone_package: String::new(),
-            voice_package: String::new(),
             use_24h: true,
             use_celsius: true,
         }
@@ -211,7 +209,6 @@ impl LauncherConfig {
         out.push_str(&format!("map_package={}\n", escape(&self.map_package)));
         out.push_str(&format!("map_label={}\n", escape(&self.map_label)));
         out.push_str(&format!("phone_package={}\n", escape(&self.phone_package)));
-        out.push_str(&format!("voice_package={}\n", escape(&self.voice_package)));
         out.push_str(&format!("use_24h={}\n", if self.use_24h { 1 } else { 0 }));
         out.push_str(&format!("use_celsius={}\n", if self.use_celsius { 1 } else { 0 }));
         for (i, slot) in self.home_slots.iter().enumerate() {
@@ -275,7 +272,6 @@ impl LauncherConfig {
                 "map_package" => cfg.map_package = unescape(v),
                 "map_label" => cfg.map_label = unescape(v),
                 "phone_package" => cfg.phone_package = unescape(v),
-                "voice_package" => cfg.voice_package = unescape(v),
                 "use_24h" => cfg.use_24h = v == "1",
                 "use_celsius" => cfg.use_celsius = v == "1",
                 _ => {

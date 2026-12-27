@@ -938,7 +938,7 @@ public final class SystemBridge {
     }
 
     // -------------------------------------------------------------------------
-    // App / DSP / Map / Phone / Voice Launching
+    // App / DSP / Map / Phone Launching
     // -------------------------------------------------------------------------
 
     public boolean launchPackage(String pkg) {
@@ -1010,32 +1010,6 @@ public final class SystemBridge {
             return true;
         } catch (Throwable ignored) {}
         return false;
-    }
-
-    public void launchVoice(String voicePkg) {
-        // Google's voice screen only works once an assistant app is chosen, which is up to the user
-        if (TextUtils.isEmpty(Settings.Secure.getString(appCtx.getContentResolver(), "assistant"))) {
-            try {
-                appCtx.startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                Toast.makeText(appCtx, "แตะ \"แอปผู้ช่วย\" แล้วเลือก Google ก่อนใช้ปุ่มไมค์", Toast.LENGTH_LONG).show();
-                return;
-            } catch (Throwable ignored) {}
-        }
-        try {
-            Intent i = new Intent(Intent.ACTION_VOICE_COMMAND);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-            return;
-        } catch (Throwable ignored) {}
-        try {
-            Intent i = new Intent(Intent.ACTION_ASSIST);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-            return;
-        } catch (Throwable ignored) {}
-        if (voicePkg != null && !voicePkg.isEmpty()) {
-            launchPackage(voicePkg);
-        }
     }
 
     public void launchPhone(String phonePkg) {

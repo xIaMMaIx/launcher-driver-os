@@ -9,7 +9,7 @@ use crate::config::{
 };
 use crate::dsp_matcher::{
     build_default_main_row, BUILT_IN_BUTTONS, detect_best_dsp_app, detect_best_map_app,
-    detect_best_phone_app, detect_best_voice_app, InstalledApp,
+    detect_best_phone_app, InstalledApp,
 };
 use crate::layout::{Layout, LayoutOptions, Rect, VolumeCard};
 use crate::physics::{ListScroller, PagerPhysics, PAGE_COUNT};
@@ -49,7 +49,6 @@ pub mod action_kind {
     pub const LAUNCH_PACKAGE: i32 = 1;
     pub const LAUNCH_DSP: i32 = 2;
     pub const LAUNCH_MAP: i32 = 3;
-    pub const LAUNCH_VOICE: i32 = 4;
     pub const LAUNCH_PHONE: i32 = 5;
     pub const VOLUME_UP: i32 = 6;
     pub const VOLUME_DOWN: i32 = 7;
@@ -410,11 +409,6 @@ impl LauncherEngine {
         if self.config.phone_package.is_empty() {
             if let Some(ph) = detect_best_phone_app(&self.installed_apps) {
                 self.config.phone_package = ph.package_name.clone();
-            }
-        }
-        if self.config.voice_package.is_empty() {
-            if let Some(v) = detect_best_voice_app(&self.installed_apps) {
-                self.config.voice_package = v.package_name.clone();
             }
         }
 
@@ -851,12 +845,6 @@ impl LauncherEngine {
                 self.push_action(action_kind::VOLUME_DOWN, String::new());
             }
             2 => {
-                // Microphone -> Google Assistant, which answers in a panel over the bottom of the screen
-                self.overlay = Overlay::None;
-                self.edit_mode = false;
-                self.push_action(action_kind::LAUNCH_VOICE, self.config.voice_package.clone());
-            }
-            3 => {
                 // App Drawer (Pioneer asymmetric grid icon)
                 if self.overlay == Overlay::AppDrawer {
                     self.overlay = Overlay::None;
@@ -864,7 +852,7 @@ impl LauncherEngine {
                     self.open_overlay(Overlay::AppDrawer);
                 }
             }
-            4 => {
+            3 => {
                 // Screen Off / Display Blackout button (tap anywhere to wake)
                 self.overlay = Overlay::None;
                 self.edit_mode = false;

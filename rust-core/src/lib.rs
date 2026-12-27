@@ -359,40 +359,40 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         // Order is mirrored by the R_* constants in LauncherView.java
         let mut v = Vec::with_capacity(220);
         push_rect(&mut v, l.sidebar); // 0
-        l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..24
-        push_rect(&mut v, l.page_viewport); // 24
-        push_rect(&mut v, l.bottom_bar); // 28
-        l.page_dots.iter().for_each(|r| push_rect(&mut v, *r)); // 32..40
-        push_rect(&mut v, l.done_edit_btn); // 40
-        push_rect(&mut v, l.prev_page_btn); // 44
-        push_rect(&mut v, l.page_counter_rect); // 48
-        push_rect(&mut v, l.next_page_btn); // 52
-        push_rect(&mut v, l.drive_speed_card); // 56
-        push_rect(&mut v, l.media_card); // 60
-        push_rect(&mut v, l.album_art); // 64
-        push_rect(&mut v, l.media_progress); // 68
-        push_rect(&mut v, l.media_prev_btn); // 72
-        push_rect(&mut v, l.media_play_btn); // 76
-        push_rect(&mut v, l.media_next_btn); // 80
-        push_rect(&mut v, l.info_card); // 84
-        push_rect(&mut v, l.speed_card); // 88
-        push_rect(&mut v, l.home_dock_bg); // 92
-        l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 96..120
-        l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 120..144
-        push_rect(&mut v, l.map_card); // 144
-        push_rect(&mut v, l.drive_info_card); // 148
-        push_rect(&mut v, l.heading_card); // 152
-        push_rect(&mut v, l.map_launch_btn); // 156
-        push_rect(&mut v, l.modal_panel); // 160
-        push_rect(&mut v, l.modal_close_btn); // 164
-        push_rect(&mut v, l.modal_content); // 168..172
-        push_rect(&mut v, l.media_open_btn); // 172..176
-        push_rect(&mut v, l.app_reboot_btn); // 176..180
-        push_rect(&mut v, l.clock_area); // 180
-        push_rect(&mut v, l.shortcut_card); // 184
-        push_rect(&mut v, l.shortcut_auto); // 188
-        push_rect(&mut v, l.shortcut_map); // 192
-        for vol in [l.volume, l.drive_volume] { // 196..208, 208..220
+        l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..20
+        push_rect(&mut v, l.page_viewport); // 20
+        push_rect(&mut v, l.bottom_bar); // 24
+        l.page_dots.iter().for_each(|r| push_rect(&mut v, *r)); // 28..36
+        push_rect(&mut v, l.done_edit_btn); // 36
+        push_rect(&mut v, l.prev_page_btn); // 40
+        push_rect(&mut v, l.page_counter_rect); // 44
+        push_rect(&mut v, l.next_page_btn); // 48
+        push_rect(&mut v, l.drive_speed_card); // 52
+        push_rect(&mut v, l.media_card); // 56
+        push_rect(&mut v, l.album_art); // 60
+        push_rect(&mut v, l.media_progress); // 64
+        push_rect(&mut v, l.media_prev_btn); // 68
+        push_rect(&mut v, l.media_play_btn); // 72
+        push_rect(&mut v, l.media_next_btn); // 76
+        push_rect(&mut v, l.info_card); // 80
+        push_rect(&mut v, l.speed_card); // 84
+        push_rect(&mut v, l.home_dock_bg); // 88
+        l.home_slots.iter().for_each(|r| push_rect(&mut v, *r)); // 92..116
+        l.home_slot_delete.iter().for_each(|r| push_rect(&mut v, *r)); // 116..140
+        push_rect(&mut v, l.map_card); // 140
+        push_rect(&mut v, l.drive_info_card); // 144
+        push_rect(&mut v, l.heading_card); // 148
+        push_rect(&mut v, l.map_launch_btn); // 152
+        push_rect(&mut v, l.modal_panel); // 156
+        push_rect(&mut v, l.modal_close_btn); // 160
+        push_rect(&mut v, l.modal_content); // 164..168
+        push_rect(&mut v, l.media_open_btn); // 168..172
+        push_rect(&mut v, l.app_reboot_btn); // 172..176
+        push_rect(&mut v, l.clock_area); // 176
+        push_rect(&mut v, l.shortcut_card); // 180
+        push_rect(&mut v, l.shortcut_auto); // 184
+        push_rect(&mut v, l.shortcut_map); // 188
+        for vol in [l.volume, l.drive_volume] { // 192..204, 204..216
             push_rect(&mut v, vol.card);
             push_rect(&mut v, vol.minus);
             push_rect(&mut v, vol.plus);
@@ -418,7 +418,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=unused, 5=PickerDsp, 6=PickerMap)
 ///   [2] picker_slot_index (-1 if N/A)
 ///   [3] edit_mode (0/1)
-///   [4] pressed_sidebar (-1..4)
+///   [4] pressed_sidebar (-1..3)
 ///   [5] bg_mode (0..6)
 ///   [6] bg_solid_color (ARGB)
 ///   [7] media_is_playing (0/1)
@@ -859,7 +859,7 @@ mod tests {
 
         // The bar's app button still toggles the drawer while it is open
         for expected in [Overlay::AppDrawer, Overlay::None] {
-            tap(&mut engine, l.sidebar_items[3]);
+            tap(&mut engine, l.sidebar_items[2]);
             assert_eq!(engine.overlay, expected);
         }
 
@@ -1166,13 +1166,13 @@ mod tests {
     }
 
     #[test]
-    fn test_five_button_rail_actions() {
+    fn test_rail_button_actions() {
         let mut engine = LauncherEngine::new(String::new());
         engine.resize(1575.0, 836.0, 2.0);
         while engine.pop_action().is_some() {}
 
-        // Tap rail[4] (Screen Off) -> activates blackout mode & emits SET_SCREEN_OFF("1")
-        let r0 = engine.layout.sidebar_items[4];
+        // Tap rail[3] (Screen Off) -> activates blackout mode & emits SET_SCREEN_OFF("1")
+        let r0 = engine.layout.sidebar_items[3];
         engine.on_touch(0, r0.cx(), r0.cy(), 100);
         engine.on_touch(2, r0.cx(), r0.cy(), 150);
         assert!(engine.screen_off, "Expected screen_off to be active");
@@ -1192,8 +1192,8 @@ mod tests {
         assert_eq!(wake_act.arg, "0");
         assert!(engine.pop_action().is_none(), "Wake tap must not trigger underlying dock slot");
 
-        // Tap rail[3] (App Drawer) -> opens AppDrawer overlay
-        let r2 = engine.layout.sidebar_items[3];
+        // Tap rail[2] (App Drawer) -> opens AppDrawer overlay
+        let r2 = engine.layout.sidebar_items[2];
         engine.on_touch(0, r2.cx(), r2.cy(), 300);
         engine.on_touch(2, r2.cx(), r2.cy(), 350);
         assert_eq!(engine.overlay, Overlay::AppDrawer);
@@ -1207,14 +1207,9 @@ mod tests {
         assert_eq!(engine.pop_action().expect("Expected REBOOT action").kind, state::action_kind::REBOOT);
         assert_eq!(engine.overlay, Overlay::AppDrawer);
 
-        // Tap rail[2] (microphone) -> closes overlay, stays on Page 1, and emits LAUNCH_VOICE
-        let r1 = engine.layout.sidebar_items[2];
-        engine.on_touch(0, r1.cx(), r1.cy(), 400);
-        engine.on_touch(2, r1.cx(), r1.cy(), 450);
+        // A second tap closes it again
+        tap(&mut engine, r2);
         assert_eq!(engine.overlay, Overlay::None);
-        assert_eq!(engine.pager.target_page, 0);
-        let voice_act = engine.pop_action().expect("Expected LAUNCH_VOICE action");
-        assert_eq!(voice_act.kind, state::action_kind::LAUNCH_VOICE);
 
         // Volume + and - are the two top buttons
         for (i, kind) in [(0, state::action_kind::VOLUME_UP), (1, state::action_kind::VOLUME_DOWN)] {

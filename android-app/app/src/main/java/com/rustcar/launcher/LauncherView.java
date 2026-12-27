@@ -2,11 +2,13 @@ package com.rustcar.launcher;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -22,6 +24,7 @@ import android.view.View;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
+import java.util.HashMap;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -41,18 +44,18 @@ public final class LauncherView extends View {
     }
 
     // Offsets into rects[], in the order packed by nativeGetLayoutRects (4 floats per rect)
-    private static final int R_RAIL = 0, R_RAIL_ITEMS = 4, R_VIEWPORT = 24, R_BOTTOM_BAR = 28, R_PAGE_DOTS = 32;
-    private static final int R_DONE_EDIT = 40, R_PREV_PAGE = 44, R_PAGE_COUNTER = 48, R_NEXT_PAGE = 52;
-    private static final int R_DRIVE_SPEED_CARD = 56, R_MEDIA_CARD = 60, R_ALBUM_ART = 64, R_MEDIA_PROGRESS = 68;
-    private static final int R_MEDIA_PREV = 72, R_MEDIA_PLAY = 76, R_MEDIA_NEXT = 80, R_MEDIA_OPEN = 172;
-    private static final int R_INFO_CARD = 84, R_SPEED_CARD = 88;
-    private static final int R_DOCK = 92, R_DOCK_SLOTS = 96, R_DOCK_DELETE = 120;
-    private static final int R_MAP_CARD = 144, R_DRIVE_INFO_CARD = 148, R_HEADING_CARD = 152, R_MAP_BTN = 156;
-    private static final int R_MODAL = 160, R_MODAL_CLOSE = 164, R_MODAL_CONTENT = 168, R_APP_REBOOT = 176;
+    private static final int R_RAIL = 0, R_RAIL_ITEMS = 4, R_VIEWPORT = 20, R_BOTTOM_BAR = 24, R_PAGE_DOTS = 28;
+    private static final int R_DONE_EDIT = 36, R_PREV_PAGE = 40, R_PAGE_COUNTER = 44, R_NEXT_PAGE = 48;
+    private static final int R_DRIVE_SPEED_CARD = 52, R_MEDIA_CARD = 56, R_ALBUM_ART = 60, R_MEDIA_PROGRESS = 64;
+    private static final int R_MEDIA_PREV = 68, R_MEDIA_PLAY = 72, R_MEDIA_NEXT = 76, R_MEDIA_OPEN = 168;
+    private static final int R_INFO_CARD = 80, R_SPEED_CARD = 84;
+    private static final int R_DOCK = 88, R_DOCK_SLOTS = 92, R_DOCK_DELETE = 116;
+    private static final int R_MAP_CARD = 140, R_DRIVE_INFO_CARD = 144, R_HEADING_CARD = 148, R_MAP_BTN = 152;
+    private static final int R_MODAL = 156, R_MODAL_CLOSE = 160, R_MODAL_CONTENT = 164, R_APP_REBOOT = 172;
     // Picture skin only
-    private static final int R_CLOCK = 180, R_SHORTCUTS = 184, R_SHORTCUT_AUTO = 188, R_SHORTCUT_MAP = 192;
-    private static final int R_VOLUME = 196, R_DRIVE_VOLUME = 208; // card, minus, plus
-    private static final int RECT_FLOATS = 220;
+    private static final int R_CLOCK = 176, R_SHORTCUTS = 180, R_SHORTCUT_AUTO = 184, R_SHORTCUT_MAP = 188;
+    private static final int R_VOLUME = 192, R_DRIVE_VOLUME = 204; // card, minus, plus
+    private static final int RECT_FLOATS = 216;
 
     private static final int TEXT_DIM = 0xFFB0B6BE;
     private static final int ACCENT = 0xFFD3ECF9, ON_ACCENT = 0xFF0B3A55;
@@ -139,7 +142,6 @@ public final class LauncherView extends View {
     private LinearGradient pageGlassGrad;
     private LinearGradient dockGlassGrad;
     private LinearGradient slotDividerGrad;
-    private LinearGradient gearDockGrad;
     // Pre-baked 2010-2018 dimensional glossy weather icon shaders (rebuilt only on resize, 0 allocs per frame)
     private RadialGradient sunGlossGrad;
     private RadialGradient hotSunGlossGrad;
@@ -243,12 +245,6 @@ public final class LauncherView extends View {
                 new float[]{0f, 0.14f, 0.86f, 1f},
                 Shader.TileMode.CLAMP);
 
-        // Pre-baked gradients aligned to dock icon vertical span (zero per-frame allocs)
-        float dockIconTop = rects[R_DOCK + 1] + rects[R_DOCK + 3] * (isWallpaperSkin() ? 0.125f : 0.135f);
-        float dockIconBot = dockIconTop + rects[R_DOCK + 3] * 0.49f;
-        gearDockGrad = new LinearGradient(
-                0, dockIconTop, 0, Math.max(dockIconTop + 1f, dockIconBot),
-                0xFFCFD6DE, 0xFF8C96A2, Shader.TileMode.CLAMP);
 
         // Weather icon shaders are built once around (0,0) at radius WX_R; drawWeatherAt scales them into place
         final float wCx = 0f, wCy = 0f, wR = WX_R;
@@ -530,7 +526,7 @@ public final class LauncherView extends View {
     }
 
     // -------------------------------------------------------------------------
-    // Driver-side rail (Vol+, Vol-, Microphone, App Grid, Screen Off)
+    // Driver-side rail (Vol+, Vol-, App Grid, Screen Off)
     // -------------------------------------------------------------------------
 
     private void drawRail(Canvas canvas) {
@@ -546,10 +542,10 @@ public final class LauncherView extends View {
         int pressed = iState[4];
         float screenH = Math.max(360f, getHeight());
 
-        for (int i = pictureSkin ? 2 : 0; i < 5; i++) { // the picture skin has a volume card instead
+        for (int i = pictureSkin ? 2 : 0; i < 4; i++) { // the picture skin has a volume card instead
             setRect(rTmp, R_RAIL_ITEMS + i * 4);
             boolean isPressed = (pressed == i);
-            boolean active = (overlay == 2 && i == 3);
+            boolean active = (overlay == 2 && i == 2);
 
             if (isPressed || active) {
                 fillPaint.setShader(null);
@@ -578,7 +574,7 @@ public final class LauncherView extends View {
         strokePaint.setStrokeJoin(Paint.Join.ROUND);
 
         switch (idx) {
-            case 4: { // Screen Off / Display Blackout (Automotive Power icon)
+            case 3: { // Screen Off / Display Blackout (Automotive Power icon)
                 float pr = screenH * 0.0215f;
                 float sw = Math.max(2.2f, screenH * 0.0044f);
                 strokePaint.setStrokeWidth(sw);
@@ -589,17 +585,7 @@ public final class LauncherView extends View {
                 c.drawLine(cx, cy - pr * 1.12f, cx, cy - pr * 0.08f, strokePaint);
                 break;
             }
-            case 2: { // Microphone
-                float u = screenH * 0.0235f;
-                strokePaint.setStrokeWidth(Math.max(2.2f, screenH * 0.0044f));
-                c.drawRoundRect(cx - u * 0.40f, cy - u * 1.05f, cx + u * 0.40f, cy + u * 0.30f, u * 0.40f, u * 0.40f, fillPaint);
-                rTmp3.set(cx - u * 0.74f, cy - u * 0.85f, cx + u * 0.74f, cy + u * 0.63f);
-                c.drawArc(rTmp3, 0f, 180f, false, strokePaint);
-                c.drawLine(cx, cy + u * 0.63f, cx, cy + u * 1.05f, strokePaint);
-                c.drawLine(cx - u * 0.38f, cy + u * 1.05f, cx + u * 0.38f, cy + u * 1.05f, strokePaint);
-                break;
-            }
-            case 3: { // Pioneer Asymmetric App Drawer Grid
+            case 2: { // Pioneer Asymmetric App Drawer Grid
                 float gs = screenH * 0.041f;
                 float colW = gs * 0.275f;
                 float gap = gs * 0.0875f;
@@ -1736,20 +1722,32 @@ public final class LauncherView extends View {
             boolean filled = pkg != null && !pkg.isEmpty();
 
             if (filled) {
-                if (iconOnly && isDockVectorIcon(i, pkg)) {
-                    // The launcher's own glyphs get a round base, like the app icons beside them
+                boolean ownGlyph = isDockVectorIcon(i, pkg);
+                Bitmap icon = ownGlyph ? null : bridge.getAppIcon(pkg);
+                RoundIcon round = icon == null || icon.isRecycled() ? null : roundIcon(pkg, icon);
+                if (round == null || !round.fillsCircle) {
                     fillPaint.setShader(null);
-                    fillPaint.setColor(tint(TINT_INNER));
+                    fillPaint.setColor(iconOnly ? tint(TINT_INNER) : 0x2EFFFFFF);
                     canvas.drawCircle(rTmp2.centerX(), rTmp2.centerY(), iconSz * 0.5f, fillPaint);
-                    rTmp2.inset(iconSz * 0.2f, iconSz * 0.2f);
                 }
-                if (!drawDockVectorIcon(canvas, rTmp2, i, pkg)) {
-                    Bitmap icon = bridge.getAppIcon(pkg);
-                    if (icon != null && !icon.isRecycled()) {
-                        drawAppIcon(canvas, icon, rTmp2);
-                    } else {
-                        drawFallbackAppIcon(canvas, rTmp2, lbl);
+                if (round != null) {
+                    canvas.drawBitmap(round.bitmap, null, rTmp2, bmpPaint);
+                    if (round.fillsCircle) { // keeps the circle visible when a dark icon sits on a dark bar
+                        strokePaint.setShader(null);
+                        strokePaint.setColor(0x48FFFFFF);
+                        strokePaint.setStrokeWidth(Math.max(1.2f, 1.3f * sc));
+                        canvas.drawCircle(rTmp2.centerX(), rTmp2.centerY(), iconSz * 0.5f - 0.7f * sc, strokePaint);
                     }
+                } else if (ownGlyph) {
+                    rTmp2.inset(iconSz * 0.2f, iconSz * 0.2f);
+                    drawDockVectorIcon(canvas, rTmp2, i, pkg);
+                } else {
+                    String letter = lbl == null || lbl.isEmpty() ? "?" : lbl.substring(0, 1);
+                    textPaint.setTypeface(tfRegular);
+                    textPaint.setTextAlign(Paint.Align.CENTER);
+                    textPaint.setColor(0xFFFFFFFF);
+                    textPaint.setTextSize(iconSz * 0.42f);
+                    canvas.drawText(letter, rTmp2.centerX(), rTmp2.centerY() + iconSz * 0.15f, textPaint);
                 }
 
                 // Single-line or 2-line centered label
@@ -1785,7 +1783,7 @@ public final class LauncherView extends View {
                             rTmp2.centerX() - xOff, rTmp2.centerY() + xOff, strokePaint);
                 }
             } else {
-                float cr = iconSz * (iconOnly ? 0.5f : 0.22f);
+                float cr = iconSz * 0.5f;
                 fillPaint.setShader(null);
                 fillPaint.setColor(0x14FFFFFF);
                 canvas.drawRoundRect(rTmp2, cr, cr, fillPaint);
@@ -1807,6 +1805,75 @@ public final class LauncherView extends View {
         }
     }
 
+    private static final class RoundIcon {
+        Bitmap source, bitmap;
+        boolean fillsCircle;
+    }
+
+    private final HashMap<String, RoundIcon> roundIcons = new HashMap<>();
+
+    /**
+     * An app icon cut to a circle for the dock. Icons with a solid background fill the circle;
+     * free-standing logos are shrunk to fit inside it, and the caller paints the round base.
+     */
+    private RoundIcon roundIcon(String pkg, Bitmap src) {
+        RoundIcon known = roundIcons.get(pkg);
+        if (known != null && known.source == src) return known;
+
+        int w = src.getWidth(), h = src.getHeight();
+        int[] px = new int[w * h];
+        src.getPixels(px, 0, w, 0, 0, w, h);
+        int l = w, t = h, r = -1, b = -1;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if ((px[y * w + x] >>> 24) < 200) continue; // skips soft shadows
+                l = Math.min(l, x);
+                r = Math.max(r, x);
+                t = Math.min(t, y);
+                b = Math.max(b, y);
+            }
+        }
+        if (r < 0) {
+            l = t = 0;
+            r = w - 1;
+            b = h - 1;
+        }
+        float bw = r - l + 1, bh = b - t + 1;
+        boolean solid = Math.abs(bw - bh) <= Math.max(bw, bh) * 0.06f;
+        for (int i = 0; solid && i < 24; i++) { // is it opaque all the way round?
+            double a = Math.PI * 2 * i / 24;
+            int x = Math.round(l + bw * (0.5f + 0.46f * (float) Math.cos(a)) - 0.5f);
+            int y = Math.round(t + bh * (0.5f + 0.46f * (float) Math.sin(a)) - 0.5f);
+            solid = (px[Math.min(h - 1, y) * w + Math.min(w - 1, x)] >>> 24) >= 200;
+        }
+
+        int size = 160;
+        float side = Math.max(bw, bh);
+        // A logo's square corners must stay inside the circle; a solid icon loses its edge pixels
+        float scale = size * (solid ? 1.03f : 0.66f) / side;
+        Matrix m = new Matrix();
+        m.setScale(scale, scale);
+        m.postTranslate(size * 0.5f - (l + bw * 0.5f) * scale, size * 0.5f - (t + bh * 0.5f) * scale);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        if (solid) {
+            BitmapShader shader = new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            shader.setLocalMatrix(m);
+            p.setShader(shader);
+            c.drawCircle(size * 0.5f, size * 0.5f, size * 0.5f, p);
+        } else {
+            c.drawBitmap(src, m, p);
+        }
+
+        RoundIcon made = new RoundIcon();
+        made.source = src;
+        made.bitmap = out;
+        made.fillsCircle = solid;
+        roundIcons.put(pkg, made);
+        return made;
+    }
+
     private boolean isDockVectorIcon(int slot, String pkg) {
         return pkg.startsWith("internal://") || "วิทยุ".equals(homeLabels[slot]) || "เพลง USB".equals(homeLabels[slot]);
     }
@@ -1816,7 +1883,7 @@ public final class LauncherView extends View {
      * Returns false for apps the user pinned, so their real icon is drawn.
      */
     private boolean drawDockVectorIcon(Canvas c, RectF box, int slot, String pkg) {
-        return drawBuiltInIcon(c, box, pkg, homeLabels[slot], true);
+        return drawBuiltInIcon(c, box, pkg, homeLabels[slot]);
     }
 
     /** The built-in buttons as the picker offers them; same order as build_default_main_row in Rust. */
@@ -1828,7 +1895,7 @@ public final class LauncherView extends View {
             {NativeBridge.INTERNAL_SETTINGS_PKG, "ตั้งค่า"},
     };
 
-    private boolean drawBuiltInIcon(Canvas c, RectF box, String pkg, String lbl, boolean inDock) {
+    private boolean drawBuiltInIcon(Canvas c, RectF box, String pkg, String lbl) {
         if (NativeBridge.INTERNAL_RADIO_PKG.equals(pkg) || "วิทยุ".equals(lbl)) {
             drawRadioIcon(c, box);
         } else if (NativeBridge.INTERNAL_USB_MUSIC_PKG.equals(pkg) || "เพลง USB".equals(lbl)) {
@@ -1838,7 +1905,7 @@ public final class LauncherView extends View {
         } else if (NativeBridge.INTERNAL_SOUND_PKG.equals(pkg)) {
             drawSoundIcon(c, box);
         } else if (NativeBridge.INTERNAL_SETTINGS_PKG.equals(pkg)) {
-            drawSettingsGearIcon(c, box, inDock);
+            drawSettingsGearIcon(c, box);
         } else {
             return false;
         }
@@ -1897,7 +1964,7 @@ public final class LauncherView extends View {
         c.drawArc(rTmp3, 132f, 96f, false, strokePaint);
     }
 
-    private void drawSettingsGearIcon(Canvas c, RectF box, boolean useDockGrad) {
+    private void drawSettingsGearIcon(Canvas c, RectF box) {
         // Precision matte-silver 8-tooth gear with genuine transparent EVEN_ODD center hole
         float cx = box.centerX(), cy = box.centerY();
         float rOuter = box.width() * 0.485f;
@@ -1931,12 +1998,8 @@ public final class LauncherView extends View {
         pathTmp.close();
         pathTmp.addCircle(cx, cy, rHole, Path.Direction.CCW);
 
-        if (useDockGrad && gearDockGrad != null) {
-            fillPaint.setShader(gearDockGrad);
-        } else {
-            fillPaint.setShader(null);
-            fillPaint.setColor(0xFFB4BDC7);
-        }
+        fillPaint.setShader(null);
+        fillPaint.setColor(0xFFB4BDC7);
         c.drawPath(pathTmp, fillPaint);
         fillPaint.setShader(null);
         pathTmp.setFillType(Path.FillType.WINDING);
@@ -2543,7 +2606,7 @@ public final class LauncherView extends View {
                     lbl = "ลบปุ่มนี้";
                 } else if (idx < extra) {
                     String[] button = BUILT_IN_BUTTONS[Math.min(idx, BUILT_IN_BUTTONS.length) - 1];
-                    drawBuiltInIcon(canvas, rTmp2, button[0], button[1], false);
+                    drawBuiltInIcon(canvas, rTmp2, button[0], button[1]);
                     lbl = button[1];
                 } else {
                     SystemBridge.AppEntry app = apps.get(idx - extra);

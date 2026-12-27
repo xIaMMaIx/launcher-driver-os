@@ -214,11 +214,3 @@ pub fn detect_best_phone_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
         &["bt phone", "bluetooth", "phone", "dialer", "โทรศัพท์"],
     )
 }
-
-pub fn detect_best_voice_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
-    find_best_matching(
-        apps,
-        &["googlequicksearchbox", "assistant", "voicecommand", "speech"],
-        &["assistant", "voice", "google"],
-    )
-}

@@ -342,9 +342,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             case NativeBridge.ACTION_LAUNCH_MAP:
                 systemBridge.launchMapApp(arg);
                 break;
-            case NativeBridge.ACTION_LAUNCH_VOICE:
-                systemBridge.launchVoice(arg);
-                break;
             case NativeBridge.ACTION_LAUNCH_PHONE:
                 systemBridge.launchPhone(arg);
                 break;

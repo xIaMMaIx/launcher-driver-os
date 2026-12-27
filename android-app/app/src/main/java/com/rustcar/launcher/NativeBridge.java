@@ -17,7 +17,6 @@ public final class NativeBridge {
     public static final int ACTION_LAUNCH_PACKAGE = 1;
     public static final int ACTION_LAUNCH_DSP = 2;
     public static final int ACTION_LAUNCH_MAP = 3;
-    public static final int ACTION_LAUNCH_VOICE = 4;
     public static final int ACTION_LAUNCH_PHONE = 5;
     public static final int ACTION_VOLUME_UP = 6;
     public static final int ACTION_VOLUME_DOWN = 7;

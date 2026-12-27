@@ -48,8 +48,8 @@ impl Rect {
 }
 
 /// Icon-only buttons on the driver-side rail:
-/// [0] Volume +, [1] Volume -, [2] Microphone, [3] App Drawer, [4] Screen Off
-pub const SIDEBAR_COUNT: usize = 5;
+/// [0] Volume +, [1] Volume -, [2] App Drawer, [3] Screen Off
+pub const SIDEBAR_COUNT: usize = 4;
 
 /// Inputs besides the screen size that change where things go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +173,7 @@ impl Layout {
         let rail_h = h * 0.165;
         let mut sidebar_items = [Rect::default(); SIDEBAR_COUNT];
         for (i, item) in sidebar_items.iter_mut().enumerate() {
-            let cy = h * (0.14 + 0.18 * i as f32);
+            let cy = h * (0.14 + 0.24 * i as f32);
             *item = Rect::new(sidebar.x, cy - rail_h * 0.5, sb_w, rail_h);
         }
 
@@ -351,13 +351,13 @@ impl Layout {
 
         // --- Bar ---
         let cell = (h * 0.128).min(w * 0.075); // wider than tall: easy to hit in a slim bar
-        let sys_w = cell * 3.0;
+        let sys_w = cell * 2.0;
         let edge = pad * 0.5;
         let sidebar = Rect::new(if right { w - edge - sys_w } else { edge }, bar.y, sys_w, bar_h);
         let mut sidebar_items = [NOWHERE; SIDEBAR_COUNT];
-        // Microphone, app drawer, screen off; screen off stays at the screen edge
-        for k in 0..3 {
-            let col = if right { k } else { 2 - k };
+        // App drawer, screen off; screen off stays at the screen edge
+        for k in 0..2 {
+            let col = if right { k } else { 1 - k };
             sidebar_items[2 + k] = Rect::new(sidebar.x + col as f32 * cell, bar.y, cell, bar_h);
         }
         let dock_pad = h * 0.034;
