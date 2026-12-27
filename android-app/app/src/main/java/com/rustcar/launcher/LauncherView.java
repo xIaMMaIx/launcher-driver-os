@@ -2519,8 +2519,9 @@ public final class LauncherView extends View {
                 case 207: key = "ล็อกเสียง"; val = bridge.getLockedVolume() < 0 ? "ปิด" : String.valueOf(bridge.getLockedVolume()); break;
                 case 208: {
                     int n = SlideStore.count(getContext());
-                    key = "สไลด์โชว์";
-                    val = n > 0 ? n + " รูป" : "ทุกรูป";
+                    SceneConfig show = SceneConfig.get(getContext());
+                    key = "ช่องแผนที่";
+                    val = show.map ? "แผนที่" : show.drive ? "รถวิ่ง" : n > 0 ? "สไลด์ " + n + " รูป" : "สไลด์โชว์";
                     break;
                 }
                 case 205: key = "แบบหน้าจอ"; val = isWallpaperSkin() ? "รูปพื้นหลัง" : "กระจก"; break;
@@ -2753,7 +2754,7 @@ public final class LauncherView extends View {
         if (mapPane == null) return;
         float away = 1f - fState[F_PAGE_SCROLL]; // 0 while Page 2 is fully showing
         boolean visible = iState[I_OVERLAY] == 0 && iState[I_SCREEN_OFF] == 0 && Math.abs(away) < 0.98f;
-        mapPane.update(visible, away * (rects[R_VIEWPORT + 2] + 24f * sc), Math.abs(away) < 0.005f, fState[F_BEARING]);
+        mapPane.update(visible, away * (rects[R_VIEWPORT + 2] + 24f * sc), Math.abs(away) < 0.005f, fState[F_BEARING], iState[I_GPS_FIX] == 1 ? fState[F_SPEED] : 0f);
         boolean floatingNow = fState[F_TOAST] > 0f || fState[F_VOLUME_BAR] > 0f;
         if (floatingNow || floatingShown) floatingLayer.invalidate();
         floatingShown = floatingNow;

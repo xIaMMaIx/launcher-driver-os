@@ -86,6 +86,7 @@ final class SlideStore {
     static void remove(Context ctx, Uri copy) {
         File f = new File(String.valueOf(copy.getPath()));
         if (dir(ctx).equals(f.getParentFile())) f.delete();
+        SlideCrop.forget(ctx, copy);
         count = -1;
     }
 }

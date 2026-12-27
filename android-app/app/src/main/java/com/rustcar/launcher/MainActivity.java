@@ -30,6 +30,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     private static final int REQ_PERMISSIONS = 402;
     private PictureGrid pictureGrid; // the wallpaper or slideshow chooser last opened
     private WallpaperEditor wallpaperEditor;
+    private SceneSettings sceneSettings;
     private WallpaperStore wallpaperStore;
     private FrameLayout rootLayout;
 
@@ -104,6 +105,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         super.onNewIntent(intent);
         closeWallpaperEditor();
         if (pictureGrid != null) pictureGrid.close();
+        closeSceneSettings();
         // Pressing hardware Home button returns smoothly to Page 1!
         NativeBridge.nativeOnHomePressed();
         if (launcherView != null) {
@@ -121,6 +123,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             systemBridge.resume();
         }
         if (mapPane != null) mapPane.onActivityResumed(true);
+        if (sceneSettings != null) sceneSettings.setRunning(true);
         handler.removeCallbacks(clockTicker);
         handler.post(clockTicker);
         if (launcherView != null) {
@@ -134,6 +137,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     protected void onPause() {
         super.onPause();
         if (mapPane != null) mapPane.onActivityResumed(false);
+        if (sceneSettings != null) sceneSettings.setRunning(false);
         handler.removeCallbacks(clockTicker);
         if (systemBridge != null) {
             systemBridge.pause();
@@ -151,6 +155,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         CarNotificationListener.setNavigationCallback(null);
         handler.removeCallbacksAndMessages(null);
         if (pictureGrid != null) pictureGrid.close();
+        closeSceneSettings();
         if (mapPane != null) mapPane.destroy();
         unregisterSystemReceivers();
         if (systemBridge != null) {
@@ -172,7 +177,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
     @Override
     public void onBackPressed() {
-        if (closeWallpaperEditor()) return;
+        if (closeWallpaperEditor() || closeSceneSettings()) return;
         // Handled by Rust: closes overlays / edit mode / returns to Page 1
         NativeBridge.nativeOnBackPressed();
         if (launcherView != null) {
@@ -328,13 +333,64 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         }).start();
     }
 
+    /** What the map card shows without internet. */
+    private void openSceneSettings() {
+        closeSceneSettings();
+        sceneSettings = new SceneSettings(this, rootLayout.getWidth(), rootLayout.getHeight(), new SceneSettings.Host() {
+            @Override
+            public void onSceneChanged() {
+                mapPane.refreshScene();
+                launcherView.invalidate(); // the settings row names the choice
+            }
+
+            @Override
+            public void onPickSlides() {
+                openSlideshowPicker();
+            }
+
+            @Override
+            public void onSlidesChanged() {
+                refreshSlides();
+            }
+
+            @Override
+            public void onPickPhoto() {
+                if (pictureGrid != null) pictureGrid.close();
+                pictureGrid = new ScenePhotoPicker(MainActivity.this, photo -> {
+                    if (sceneSettings != null) sceneSettings.onPhotoAdded(photo);
+                });
+                pictureGrid.show();
+            }
+
+            @Override
+            public void onCloseSettings() {
+                closeSceneSettings();
+            }
+        });
+        rootLayout.addView(sceneSettings);
+        sceneSettings.setRunning(true);
+    }
+
+    private boolean closeSceneSettings() {
+        if (sceneSettings == null) return false;
+        sceneSettings.close();
+        rootLayout.removeView(sceneSettings);
+        sceneSettings = null;
+        return true;
+    }
+
     private void openSlideshowPicker() {
         if (pictureGrid != null) pictureGrid.close();
         pictureGrid = new SlideshowPicker(this, () -> {
-            mapPane.refreshSlides();
-            launcherView.invalidate(); // the settings show how many there are
+            refreshSlides();
+            if (sceneSettings != null) sceneSettings.showSlides();
         });
         pictureGrid.show();
+    }
+
+    private void refreshSlides() {
+        mapPane.refreshSlides();
+        launcherView.invalidate(); // the settings show how many there are
     }
 
     private void openWallpaperPicker() {
@@ -456,7 +512,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                         systemBridge.getMaxVolume(), systemBridge::setVolumeLock);
                 break;
             case NativeBridge.ACTION_EDIT_SLIDESHOW:
-                openSlideshowPicker();
+                openSceneSettings();
                 break;
             case NativeBridge.ACTION_OPEN_WIFI:
                 systemBridge.openWifiSettings();

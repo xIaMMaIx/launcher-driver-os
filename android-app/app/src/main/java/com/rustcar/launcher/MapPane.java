@@ -34,8 +34,9 @@ import java.util.Locale;
 /**
  * Google Maps (the embedded web map, see assets/map.html) shown inside the Page 2 map card.
  * The WebView is created on the first visit to the page, paused whenever it is out of sight,
- * and dropped when memory runs low, so Page 1 alone never pays for it. Without internet a
- * slideshow of the driver's pictures takes its place.
+ * and dropped when memory runs low, so Page 1 alone never pays for it. A moving vehicle or a
+ * slideshow of the driver's pictures takes its place without internet, or always if the driver
+ * prefers that, see {@link SceneConfig}.
  */
 final class MapPane extends FrameLayout {
 
@@ -51,6 +52,8 @@ final class MapPane extends FrameLayout {
     private final FrameLayout card;
     private final TextView message;
     private final SlideshowView slides;
+    private SceneView scene; // only while the moving vehicle is the choice and has been needed
+    private float speedKmh;
     private final TextView slidesNote;
     private final TurnBanner turnBanner;
     private final LocationSource location;
@@ -164,8 +167,8 @@ final class MapPane extends FrameLayout {
         noteBg.setCornerRadius(noteH * 0.5f);
         slidesNote.setBackground(noteBg);
         LayoutParams note = new LayoutParams(LayoutParams.WRAP_CONTENT, noteH);
-        note.gravity = Gravity.BOTTOM | Gravity.LEFT;
-        note.leftMargin = note.bottomMargin = inset;
+        note.gravity = scene != null ? Gravity.TOP | Gravity.RIGHT : Gravity.BOTTOM | Gravity.LEFT;
+        note.setMargins(inset, inset, inset, inset);
         slidesNote.setLayoutParams(note);
         turnBanner.setCardSize(Math.round(cw), Math.round(ch), cornerRadius);
         // Usually called while the window is being laid out, when Android drops the request made above
@@ -181,15 +184,18 @@ final class MapPane extends FrameLayout {
      * @param visible the page is at least partly on screen with nothing covering it
      * @param offset  horizontal page offset in pixels while swiping
      * @param bearing travel direction in degrees
+     * @param speed   km/h
      * @param settled the page has stopped moving, so loading will not make the swipe stutter
      */
-    void update(boolean visible, float offset, boolean settled, float bearing) {
+    void update(boolean visible, float offset, boolean settled, float bearing, float speed) {
+        speedKmh = speed;
+        if (scene != null) scene.setSpeed(speed);
         int vis = visible ? VISIBLE : INVISIBLE;
         if (card.getVisibility() != vis) card.setVisibility(vis);
         card.setTranslationX(offset);
         onScreen = visible;
         if (visible && settled && activityResumed) {
-            if (web == null && !pageFailed && (online || tryAnyway)) load();
+            if (web == null && !pageFailed && (online || tryAnyway) && wantsMap()) load();
             chooseContent();
         }
         updateRunning();
@@ -210,6 +216,49 @@ final class MapPane extends FrameLayout {
         slides.refresh();
     }
 
+    /** The settings of the card changed. */
+    void refreshScene() {
+        if (scene != null) scene.applyConfig();
+        if (!wantsMap()) dropMap();
+        chooseContent();
+        showOfflineContent();
+    }
+
+    private boolean wantsMap() {
+        return SceneConfig.get(getContext()).map;
+    }
+
+    /** The moving vehicle or the slideshow, whichever is chosen, and only while there is no map. */
+    private void showOfflineContent() {
+        boolean drive = slidesShown && SceneConfig.get(getContext()).drive;
+        if (drive && scene == null) {
+            scene = new SceneView(getContext());
+            scene.setSpeed(speedKmh);
+            if (SceneView.isTest(getContext())) scene.setDemo();
+            card.addView(scene, card.indexOfChild(slides) + 1, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+            post(this::requestLayout);
+        } else if (!drive && scene != null) {
+            dropScene();
+        }
+        slides.setVisibility(slidesShown && !drive ? VISIBLE : GONE);
+        slides.setRunning(running && slidesShown && !drive);
+        // The vehicle fills the lower part of its scene
+        LayoutParams note = (LayoutParams) slidesNote.getLayoutParams();
+        int corner = drive ? Gravity.TOP | Gravity.RIGHT : Gravity.BOTTOM | Gravity.LEFT;
+        if (note.gravity != corner) {
+            note.gravity = corner;
+            slidesNote.setLayoutParams(note);
+        }
+        if (scene != null) scene.setRunning(running);
+    }
+
+    private void dropScene() {
+        if (scene == null) return;
+        scene.release();
+        card.removeView(scene);
+        scene = null;
+    }
+
     void onActivityResumed(boolean resumed) {
         activityResumed = resumed;
         updateRunning();
@@ -223,12 +272,13 @@ final class MapPane extends FrameLayout {
             if (run) web.onResume();
             else web.onPause();
         }
-        slides.setRunning(run && slidesShown);
+        showOfflineContent();
         removeCallbacks(retryRunnable);
         if (run && pageFailed && online) postDelayed(retryRunnable, 500L);
     }
 
-    private static boolean hasInternet(NetworkCapabilities caps) {
+    private boolean hasInternet(NetworkCapabilities caps) {
+        if (SceneView.isTest(getContext())) return false;
         // "Validated" matters: the phone's own Wi-Fi for Android Auto is connected but leads nowhere
         return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
     }
@@ -244,19 +294,21 @@ final class MapPane extends FrameLayout {
         chooseContent();
     }
 
-    /** Slideshow while there is no map to show. It stays until the map is really there, not just loading. */
+    /** Moving vehicle or slideshow while there is no map to show. It stays until the map is really there, not just loading. */
     private void chooseContent() {
-        boolean noMap = pageFailed || (!online && !tryAnyway && (!mapShown || offlineForLong));
+        boolean want = wantsMap();
+        boolean noMap = !want || pageFailed || (!online && !tryAnyway && (!mapShown || offlineForLong));
+        String note = !noMap ? "กำลังโหลดแผนที่…" : online ? "โหลดแผนที่ไม่ได้ · แตะเพื่อลองใหม่" : "ไม่มีอินเทอร์เน็ต · แตะเพื่อลองแผนที่";
+        if (!note.contentEquals(slidesNote.getText())) slidesNote.setText(note);
+        boolean replaced = noMap || (slidesShown && !mapShown);
+        slidesNote.setVisibility(want && replaced ? VISIBLE : GONE);
         if (!noMap && !mapShown) return;
-        if (noMap) slidesNote.setText(online ? "โหลดแผนที่ไม่ได้ · แตะเพื่อลองใหม่" : "ไม่มีอินเทอร์เน็ต · แตะเพื่อลองแผนที่");
         if (noMap == slidesShown) return;
         slidesShown = noMap;
-        slides.setVisibility(noMap ? VISIBLE : GONE);
-        slidesNote.setVisibility(noMap ? VISIBLE : GONE);
         // Nothing below may take touches, so a swipe over the pictures turns the page
         message.setVisibility(noMap ? GONE : VISIBLE);
         if (web != null && pageReady) web.setVisibility(noMap ? INVISIBLE : VISIBLE);
-        slides.setRunning(running && noMap);
+        showOfflineContent();
     }
 
     void onTrimMemory(int level) {
@@ -276,6 +328,11 @@ final class MapPane extends FrameLayout {
     /** Frees the map and the pictures; both come back with the next visit to the page. */
     void release() {
         slides.release();
+        dropScene();
+        dropMap();
+    }
+
+    private void dropMap() {
         removeCallbacks(retryRunnable);
         if (web != null) {
             card.removeView(web);
@@ -289,6 +346,7 @@ final class MapPane extends FrameLayout {
 
     private void load() {
         removeCallbacks(retryRunnable);
+        if (!wantsMap()) return;
         pageFailed = false;
         message.setText("กำลังโหลดแผนที่…");
         if (web == null) {

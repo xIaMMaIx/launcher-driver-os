@@ -16,3 +16,9 @@ android-app/app/src/main/jniLibs/
 *.jks
 *.apk
 *.idsig
+
+# Scene pictures with unclear rights: local builds only, never publish (see SceneConfig.isAvailable)
+android-app/app/src/main/assets/scene_own_*
+
+# Mockup of the driving scene, holds the same pictures
+design/
