@@ -811,6 +811,9 @@ mod tests {
         while engine.pop_action().is_some() {}
 
         engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::VOLUME_LOCK);
+        assert_eq!(engine.pop_action().unwrap().kind, k::TOGGLE_VOLUME_LOCK);
+        assert_eq!(engine.overlay, Overlay::Settings, "the settings stay open to show the new value");
         tap_setting(&mut engine, state::settings_id::SKIN);
         assert!(engine.config.wallpaper_skin);
         assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
@@ -1463,7 +1466,7 @@ mod tests {
             engine.resize(w, h, d);
             let c = engine.layout.modal_content;
             let (items, total_h) = engine.compute_settings_layout();
-            assert_eq!(items.len(), 25, "{}x{}: expected 25 settings controls", w, h);
+            assert_eq!(items.len(), 26, "{}x{}: expected 26 settings controls", w, h);
 
             // Must fill modal_content cleanly (~88%-100% of modal height) with zero giant bottom dead void!
             let fill_ratio = total_h / c.h;

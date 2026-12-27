@@ -447,10 +447,12 @@ public final class SystemBridge {
                     || act.endsWith("QUICKBOOT_POWEROFF")
                     || act.toLowerCase(Locale.US).contains("acc_off")
                     || act.toLowerCase(Locale.US).contains("acc.off")) {
+                volumeLock.onPowerOff();
                 onPowerOrScreenOff();
             } else if (Intent.ACTION_SCREEN_ON.equals(act)
                     || act.toLowerCase(Locale.US).contains("acc_on")
                     || act.toLowerCase(Locale.US).contains("acc.on")) {
+                volumeLock.onPowerOn();
                 onPowerOrScreenOn();
             }
         }
@@ -671,6 +673,18 @@ public final class SystemBridge {
         this.locationManager = (LocationManager) appCtx.getSystemService(Context.LOCATION_SERVICE);
         this.wifiManager = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
         this.connectivityManager = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+        this.volumeLock = new VolumeLock(appCtx, mainHandler, new VolumeLock.Amplifier() {
+            @Override
+            public int level() {
+                readVolumeLevel();
+                return volumeLevel;
+            }
+
+            @Override
+            public void setLevel(int level) {
+                setVolumeLevel(level);
+            }
+        });
 
         CarNotificationListener.setCallback(() -> mainHandler.post(this::refreshMediaController));
     }
@@ -699,6 +713,7 @@ public final class SystemBridge {
         readVolumeLevel();
         // Knob, steering wheel and other apps change the volume too; every change lands in this table
         appCtx.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
+        volumeLock.onLauncherStart();
     }
 
     public void resume() {
@@ -747,6 +762,7 @@ public final class SystemBridge {
         stopWeatherSync();
         pauseLocationUpdates();
         appCtx.getContentResolver().unregisterContentObserver(volumeObserver);
+        volumeLock.stop();
         unregisterPowerAndAccReceiver();
         unregisterMediaBroadcastReceiver();
         if (zlinkMedia != null) {
@@ -1099,6 +1115,7 @@ public final class SystemBridge {
     // -------------------------------------------------------------------------
 
     private int volumeLevel = -1;
+    private final VolumeLock volumeLock;
     private final android.database.ContentObserver volumeObserver = new android.database.ContentObserver(mainHandler) {
         @Override
         public void onChange(boolean selfChange) {
@@ -1122,6 +1139,7 @@ public final class SystemBridge {
         } catch (Throwable ignored) {}
         if (level == volumeLevel) return;
         volumeLevel = level;
+        volumeLock.onLevelChanged(level);
         listener.onSystemStateUpdated();
     }
 
@@ -1145,12 +1163,44 @@ public final class SystemBridge {
         if (nwdVolumeTargetAtMs != 0L && now - nwdVolumeTargetAtMs < 700L) current = nwdVolumeTarget;
         nwdVolumeTarget = Math.max(0, Math.min(max, current + (up ? 1 : -1)));
         nwdVolumeTargetAtMs = now;
-        appCtx.sendBroadcast(new Intent("com.nwd.action.ACTION_REQUEST_SET_SYSTEM_VOLUME")
-                .putExtra("extra_volume", nwdVolumeTarget));
+        requestNwdVolume(nwdVolumeTarget);
         return true;
     }
 
+    private void requestNwdVolume(int level) {
+        appCtx.sendBroadcast(new Intent("com.nwd.action.ACTION_REQUEST_SET_SYSTEM_VOLUME")
+                .putExtra("extra_volume", level));
+    }
+
+    private void setVolumeLevel(int level) {
+        try {
+            int max = Settings.System.getInt(appCtx.getContentResolver(), "mcu_max_volume", 0);
+            if (max > 0) {
+                requestNwdVolume(Math.min(level, max));
+            } else if (audioManager != null) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0);
+                readVolumeLevel();
+            }
+        } catch (Throwable t) {
+            Log.w("SystemBridge", "Could not restore the locked volume", t);
+        }
+    }
+
+    public int getLockedVolume() {
+        return volumeLock.lockedLevel();
+    }
+
+    /** Locks the current level for every start of the car, or removes the lock. */
+    public void toggleVolumeLock() {
+        int level = volumeLock.toggle();
+        Toast.makeText(appCtx, level >= 0
+                ? "ล็อกเสียงไว้ที่ " + level + " ทุกครั้งที่เปิดเครื่อง"
+                : "เลิกล็อกเสียงแล้ว", Toast.LENGTH_SHORT).show();
+        listener.onSystemStateUpdated();
+    }
+
     public void adjustVolume(boolean up) {
+        volumeLock.stop();
         try {
             if (adjustNwdVolume(up)) return;
         } catch (Throwable t) {

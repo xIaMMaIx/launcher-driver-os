@@ -417,6 +417,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                             .show();
                 }
                 break;
+            case NativeBridge.ACTION_TOGGLE_VOLUME_LOCK:
+                systemBridge.toggleVolumeLock();
+                break;
             case NativeBridge.ACTION_OPEN_WIFI:
                 systemBridge.openWifiSettings();
                 break;

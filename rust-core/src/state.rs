@@ -72,6 +72,7 @@ pub mod action_kind {
     pub const OPEN_PLAYER: i32 = 26;
     pub const OPEN_ANDROID_AUTO: i32 = 27;
     pub const USE_BUILTIN_WALLPAPER: i32 = 28;
+    pub const TOGGLE_VOLUME_LOCK: i32 = 29;
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +277,7 @@ pub mod settings_id {
     pub const DRIVER_SIDE: i32 = 204;
     pub const SKIN: i32 = 205;
     pub const WIFI_SETTINGS: i32 = 206;
+    pub const VOLUME_LOCK: i32 = 207;
 
     pub const EDIT_HOME_GRID: i32 = 300;
     pub const REFRESH_WEATHER: i32 = 301;
@@ -1081,7 +1083,7 @@ impl LauncherEngine {
         let row_h = h * 0.098;
         let rows: [&[i32]; 2] = [
             &[settings_id::SKIN, settings_id::DRIVER_SIDE],
-            &[settings_id::PICK_MAP_APP, settings_id::PICK_DSP_APP, settings_id::WIFI_SETTINGS],
+            &[settings_id::PICK_MAP_APP, settings_id::PICK_DSP_APP, settings_id::VOLUME_LOCK, settings_id::WIFI_SETTINGS],
         ];
         for (row, ids) in rows.iter().enumerate() {
             let n = ids.len() as f32;
@@ -1320,6 +1322,10 @@ impl LauncherEngine {
                 } else {
                     "กลับไปใช้หน้าตาแบบกระจกแล้ว"
                 });
+            }
+            settings_id::VOLUME_LOCK => {
+                // The level lives on the Java side; it shows its own toast
+                self.push_action(action_kind::TOGGLE_VOLUME_LOCK, String::new());
             }
             settings_id::WIFI_SETTINGS => {
                 self.overlay = Overlay::None;

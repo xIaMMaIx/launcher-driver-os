@@ -816,7 +816,7 @@ public final class LauncherView extends View {
         String value = level < 0 ? "--" : String.valueOf(level);
         textPaint.setTypeface(tfRegular);
         if (tall) {
-            drawCardLabel(canvas, "เสียง");
+            drawCardLabel(canvas, bridge.getLockedVolume() < 0 ? "เสียง" : "เสียง · ล็อก " + bridge.getLockedVolume());
             textPaint.setTextAlign(Paint.Align.CENTER);
             textPaint.setColor(0xFFFFFFFF);
             textPaint.setTextSize(Math.min(h * 0.30f, rTmp.width() * 0.42f));
@@ -2426,12 +2426,13 @@ public final class LauncherView extends View {
         float txtSz = Math.min(r.height() * 0.32f, 22f * sc);
 
         // 1. Key-value rows: driver side, app pickers, Wi-Fi
-        if (id == 201 || (id >= 203 && id <= 206)) {
+        if (id == 201 || (id >= 203 && id <= 207)) {
             String key;
             String val;
             switch (id) {
                 case 201: key = "เสียงของจอ"; val = strSnap[9]; break;
                 case 203: key = "แผนที่"; val = strSnap[11]; break;
+                case 207: key = "ล็อกเสียง"; val = bridge.getLockedVolume() < 0 ? "ปิด" : String.valueOf(bridge.getLockedVolume()); break;
                 case 205: key = "หน้าตา"; val = isWallpaperSkin() ? "รูปพื้นหลัง" : "กระจก"; break;
                 case 204: key = "ฝั่งคนขับ"; val = iState[15] == 1 ? "ขวา" : "ซ้าย"; break;
                 default: key = "Wi-Fi"; val = iState[27] < 0 ? "ปิดอยู่" : (iState[27] == 0 ? "ไม่ได้ต่อ" : "ต่อแล้ว"); break;
