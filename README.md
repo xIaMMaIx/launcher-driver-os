@@ -1,71 +1,136 @@
-# Launcher Driver OS (v1.2)
+# Launcher Driver OS (เวอร์ชันไทย)
 
-Ultra-lightweight **Rust-powered Android Car Head Unit Launcher** engineered for smooth, responsive performance from **Android 7.1 (API 25)** all the way through **Android 16 (API 36)**, including older 1 GB RAM 32-bit `armeabi-v7a` car head units and modern 64-bit `arm64-v8a` displays (with full 16 KB ELF page alignment).
+หน้า Home สำหรับจอ Android ในรถ ออกแบบมาให้ใช้คู่กับ Android Auto: เข้า Android Auto ได้ในแตะเดียว และถ้าไม่ได้พกมือถือขึ้นรถ ก็ยังมีเพลง แผนที่ ความเร็ว และอากาศให้ใช้
 
-## Design Inspiration
+ดัดแปลงจาก [aos2458/launcher-driver-os](https://github.com/aos2458/launcher-driver-os) v1.2 โดยเปลี่ยนเมนูเป็นภาษาไทย ออกแบบหน้าจอใหม่ และแก้ให้ทำงานกับจอรถระบบ NWD ที่ใช้อยู่จริง
 
-**Launcher Driver OS** takes visual and ergonomic inspiration from flagship automotive head-unit interfaces such as **Pioneer DMH / AVH series** and **Kenwood DMX series**:
+![หน้าแรกแบบรูปพื้นหลัง](docs/images/home-picture.png)
 
-- **Custom Driver-os Identity:** Clean metallic silver-and-blue `Driver-os` header emblem aligned flush-left above the media deck, paired with a high-contrast far-right clock & date display.
-- **Neutral Translucent Smoked-Glass Surfaces:** Edge-lit dark glass panes with crisp 1px borders so your chosen background (Pure Black `#000000` on first launch, Pioneer Glass, Carbon Fiber, Crimson, Emerald, or Custom Gallery Wallpaper) shines cleanly through every widget.
-- **Divided 7-Slot Bottom Dock:** 6 etched vertical glass dividers cleanly separating 7 customizable app slots with crisp automotive vector defaults and real installed app icons.
-- **5-Button Left Capacitive Rail:** Screen Off (Display Blackout), Android Recent Apps, All Apps Drawer, Volume `+`, and Volume `-`.
+## หน้าตา 2 แบบ
 
----
+สลับได้ที่ **ตั้งค่า > หน้าตา**
 
-## Features (v1.2)
+- **รูปพื้นหลัง** (ภาพบน): เห็นรูปเต็มจอ การ์ดอยู่ครึ่งล่าง เลือกรูปเองแล้วลากหรือซูมให้พอดีได้ โดยมีการ์ดจางๆ ให้ดูตำแหน่งระหว่างปรับ
+- **กระจก** (ภาพล่าง): การ์ดใหญ่เต็มจอ เครื่องเล่นเพลงเด่น มีแถบปุ่มอยู่ข้างจอ
 
-- **3 Swipeable Pages (Rust Critically-Damped Spring Physics):**
-  - **Page 1 (Home):**
-    - **Universal Multi-App Media Player:** Captures live song title, artist, album, playback progress, and album cover art across all Android media apps (Spotify, YouTube Music, YouTube, Apple Music, JOOX, Chrome, VLC, Poweramp, BT AVRCP, OEM players) via `MediaSessionManager`, `NotificationListenerService`, and legacy media broadcast fallbacks.
-    - **Interactive Seek / Replay Bar:** Tap or drag anywhere on the progress bar to seek or replay from `0:00`, with live elapsed (left) and total duration (right) timestamps. Automatically hides and disables touch when idle or playing unknown-duration streams.
-    - **Album-Art-Only App Launch:** Tapping only the album cover opens the currently playing media app, preventing accidental jumps out of the launcher when reaching for transport controls.
-    - **Right Status Stack:** Expanded **Weather Widget** (ACC/Screen-aware Open-Meteo sync on startup/ACC ON + every 50 min, stopping immediately on ACC OFF/Screen OFF/Display Blackout), **Bluetooth Status**, and **Recent Call / Quick Dial**.
-    - **7-Slot Divided Home Dock:** Long-press to edit, remove, or assign any installed app.
-  - **Page 2 (13-Band Graphic EQ / DSP):**
-    - **13-Band Graphic Equalizer:** `50Hz`, `80Hz`, `125Hz`, `200Hz`, `315Hz`, `630Hz`, `1kHz`, `1.6kHz`, `2.5kHz`, `4kHz`, `6.3kHz`, `10kHz`, `16kHz` (`-12dB` to `+12dB`) with single-finger curve drawing.
-    - **Real Hardware DSP Engine:** Uses Android 9+ `DynamicsProcessing` true 13-band Post-EQ + soft limiter (with automatic log-frequency `Equalizer` interpolation fallback on Android 7.1-8.1), plus real-time **Bass Boost** and **Surround (Virtualizer)**.
-    - **8 Presets + 2 Saveable Custom Slots:** `Flat`, `Bass`, `Rock`, `Pop`, `Jazz`, `Vocal`, plus user-saveable `Custom 1` and `Custom 2` (`Save C1` / `Save C2` buttons or long-press on preset pills) persisted atomically across restarts.
-    - **OEM DSP App Integration:** Auto-detects factory head-unit DSP/EQ apps (`com.syu.eq`, `com.tw.eq`, `com.microntek.eq`, `com.hct.eq`, `com.xyauto.eq`, `MusicFX`, Dolby, Wavelet, etc.).
-  - **Page 3 (Full-Height GPS Speedometer & Navigation):**
-    - Full-height digital GPS Speedometer (`km/h`), compass heading, live coordinates, and quick **Launch Map** / **Change Map App** controls.
-- **Automotive Left Capacitive Rail:**
-  - **Screen Off (`⏻`):** Instant pitch-black display blackout mode (tap anywhere to wake without triggering underlying buttons) that pauses weather/GPS sync while off.
-  - **Recent Apps:** Opens Android's native Recent Apps switcher via zero-overhead `CarAccessibilityService` (`GLOBAL_ACTION_RECENTS`).
-  - **Proportional App Drawer & App Picker:** Auto-scales across all car display sizes (`1024x600`, `1280x720`, `1920x720`, `1920x1080`, `2000x1200`, `2400x1080`) with ~3.15 visible rows and aspect-balanced smoked-glass touch cards.
-- **Settings Overlay:**
-  - Background themes (Pure Black default, Pioneer Glass, Carbon, Crimson, Emerald, Solid Tints, Custom Gallery Wallpaper), **Auto-Open DSP on Page 2** and **Auto-Open Map on Page 3** toggles (moved cleanly into Settings), Clock `24H/12H`, Temperature `°C/°F`, Default Home, Media Access, and Android System Settings.
+![หน้าแรกแบบกระจก](docs/images/home-glass.png)
 
----
+## ทำอะไรได้บ้าง
 
-## Architecture & Optimization (Rust + Zero-Bloat Android Bridge)
+**หน้าแรก**
+- ทางลัดเข้า Android Auto และแสดงว่ามือถือต่ออยู่หรือยัง
+- เครื่องเล่นเพลง: ชื่อเพลง ศิลปิน เวลา ปก และปุ่มควบคุม
+- ความเร็วและทิศทางจาก GPS
+- อากาศตามตำแหน่งรถ ระหว่างรอสัญญาณ GPS จะใช้ตำแหน่งล่าสุดก่อน
+- ปรับเสียงของจอ และล็อกระดับเสียงตอนเปิดเครื่องได้
 
-| Layer | Implementation | Optimization Benefit |
-|---|---|---|
-| Core Engine (`rust-core/`) | Pure Rust (`opt-level="z"`, `lto=true`, `panic="abort"`, stripped) | Zero-dependency JNI core, deterministic 60fps spring physics, atomic config persistence, procedural `libjnigraphics` pixel shaders |
-| Rendering (`LauncherView.java`) | Single hardware-accelerated `View` (`Canvas`/HWUI) | Zero ViewGroup hierarchy, zero per-frame heap allocations, **0% CPU when idle** (event-driven frame loop) |
-| Platform Bridge (`android-app/`) | Pure Android Framework Java (`minSdk 25`, `targetSdk 34`) | **Zero AndroidX, zero Jetpack Compose, zero Kotlin stdlib, zero WebView**, 4-ABI universal APK ~1.8 MB |
-| Supported ABIs | `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` | Runs on older 32-bit Android 7.1 head units and modern 64-bit Android 15/16 units (16 KB ELF alignment verified) |
+**หน้าสอง** (ปัดซ้าย)
+- Google Maps โหมดมืดที่เลื่อนตามรถ
+- การ์ดเลี้ยวถัดไป เมื่อแอป Google Maps บนจอกำลังนำทาง
+- แผนที่ในหน้านี้มีไว้ดูตำแหน่ง ถ้าจะนำทางให้กด **เปิดแผนที่**
 
----
+**แถบปุ่มล่าง**
+- 2 ชุด ชุดละ 6 ปุ่ม ปัดซ้ายขวาที่แถบเพื่อสลับชุด
+- กดค้างเพื่อเปลี่ยนหรือลบปุ่ม
 
-## Building from Source
+**แอปทั้งหมด**
+- กดค้างที่แอปเพื่อปักลงแถบปุ่ม
+- มีปุ่มรีบูตจอ (เฉพาะจอ NWD)
 
-```bash
-# Run Rust core unit tests
-cargo test --manifest-path rust-core/Cargo.toml
+![หน้ารวมแอป](docs/images/app-drawer.png)
 
-# Cross-compile all 4 ABIs and package/sign the APK
-./build_apk.sh
+**ตั้งค่า**
+- ย้ายปุ่มควบคุมไปฝั่งซ้ายหรือขวาตามตำแหน่งคนขับ
+- เลือกสีพื้นหลังและสีการ์ด แอปแผนที่ และแอปปรับเสียง
+- นาฬิกา 12/24 ชั่วโมง และอุณหภูมิ °C/°F
+
+![หน้าตั้งค่า](docs/images/settings.png)
+
+## จอที่รองรับ
+
+แอปตั้งขั้นต่ำไว้ที่ Android 7.1 แต่ทดสอบบนรถจริงกับจอเดียว คือ **NWD K2401** (Android 10, 1280 × 800, 32 บิต) ซึ่งต่อ Android Auto ผ่านแอป ZLink
+
+ส่วนที่ทำมาเฉพาะจอ NWD จะไม่ทำงานบนจอยี่ห้ออื่น:
+- การปรับและล็อกเสียงผ่านระบบของจอ
+- ชื่อเพลง เวลา และการควบคุมเพลงผ่าน Bluetooth ธรรมดา
+- ปุ่มรีบูตจอ
+
+ข้อจำกัดที่รู้อยู่แล้ว:
+- เพลงผ่าน Bluetooth ธรรมดาไม่มีรูปปก เพราะจอไม่ได้ส่งมาให้
+- เพลงที่เล่นใน Android Auto ควบคุมจาก launcher ได้ แต่ชื่อเพลงและปกอาจไม่ขึ้น ให้ดูในหน้า Android Auto แทน
+
+## ติดตั้ง
+
+fork นี้ยังไม่มีไฟล์ APK ให้ดาวน์โหลด ต้อง build เอง (ไฟล์ใน Releases ของโปรเจ็กต์ต้นทางเป็นเวอร์ชันเดิม ไม่ใช่หน้าตานี้)
+
+สิ่งที่ต้องมีบน Windows:
+- JDK 17 ขึ้นไป
+- Android SDK พร้อม `platforms;android-35`, `build-tools;35.0.0` และ NDK
+- Rust พร้อม target ของจอ
+
+ดูก่อนว่าจอเป็น 32 หรือ 64 บิต แล้วลง target ที่ตรงกัน
+
+```powershell
+adb shell getprop ro.product.cpu.abi
 ```
 
-The signed universal APK is generated at `DriveOS-Launcher-v1.2-android7.1+.apk` (also available prebuilt under **GitHub Releases**).
+| ผลที่ได้ | คำสั่ง |
+|---|---|
+| `armeabi-v7a` | `rustup target add armv7-linux-androideabi` |
+| `arm64-v8a` | `rustup target add aarch64-linux-android` |
 
----
+เปิด USB debugging บนจอ ต่อ adb แล้วสั่ง build พร้อมติดตั้ง
 
-## Installation on Android Car Head Units
+```powershell
+powershell -ExecutionPolicy Bypass -File dev.ps1
+```
 
-1. Download `DriveOS-Launcher-v1.2-android7.1+.apk` from **Releases** and install it on your Android 7.1+ head unit.
-2. Open **Settings** (bottom-right gear icon on the dock, or long-press the top-left `Driver-os` logo) -> **Set Default Home** to make Launcher Driver OS your default launcher.
-3. *(Optional)* Tap **Settings -> Media Access** to grant Notification Listener permission for live track metadata, cover art, and seek control across all music apps.
-4. *(Optional)* Tap the left-rail **Recent Apps** button once and enable **DriveOS Recent Apps** in Android Accessibility Settings for one-tap native Recent Apps access.
+ถ้าอยากได้แค่ไฟล์ APK ใช้คำสั่งนี้ ไฟล์จะอยู่ที่ `build/dev/driveos-dev.apk`
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev.ps1 -NoInstall -Abi armeabi-v7a
+```
+
+การ build ครั้งแรกจะสร้างไฟล์ `driveos-release.keystore` ให้เก็บไว้ดีๆ ถ้าหาย จะติดตั้งทับแอปเดิมไม่ได้ ต้องถอนแอปออกก่อน
+
+บน Linux ใช้ `./build_apk.sh` เพื่อ build ครบทั้ง 4 แบบ (arm และ x86, 32 และ 64 บิต)
+
+### ตั้งค่าครั้งแรกบนจอ
+
+1. **ตั้งค่า > ตั้งเป็นหน้า Home หลัก**
+2. **ตั้งค่า > สิทธิ์อ่านเพลง/นำทาง** เพื่อให้เห็นชื่อเพลงและเลี้ยวถัดไป
+3. อนุญาตตำแหน่ง เพื่อใช้ความเร็ว แผนที่ และอากาศ
+4. **ตั้งค่า > ฝั่งคนขับ** เลือกฝั่งที่เอื้อมถึงง่าย
+
+## ถ้า Android Auto หายจากจอ NWD
+
+จอ NWD มีค่าโหมดเชื่อมต่อมือถือของตัวเอง ถ้าถูกตั้งเป็น "ไม่ใช้" จอจะปิด ZLink ทุกครั้งที่เปิดเครื่อง บนรุ่น K2401 แก้ได้ด้วยคำสั่งนี้
+
+```powershell
+adb shell settings put system phone_connect_style 3
+```
+
+## ข้อมูลที่ส่งออกอินเทอร์เน็ต
+
+- พิกัดของรถส่งไปที่ [Open-Meteo](https://open-meteo.com) เพื่อดูอากาศ และ Google Maps เพื่อแสดงแผนที่
+- ตำแหน่งล่าสุดเก็บไว้ในจอแบบคร่าวๆ (ราว 1 กม.)
+
+## โครงสร้างโค้ด
+
+| โฟลเดอร์ | หน้าที่ |
+|---|---|
+| `rust-core/` | สถานะ การจัดวาง การแตะและปัด การบันทึกค่า (Rust) |
+| `android-app/` | วาดหน้าจอและเชื่อมกับ Android (Java ไม่ใช้ AndroidX) |
+| `dev.ps1` | build และติดตั้งจาก Windows |
+
+รันเทสต์
+
+```powershell
+cargo test --manifest-path rust-core/Cargo.toml
+```
+
+## ที่มาและสิทธิ์
+
+- โค้ดตั้งต้นเป็นของ [aos2458](https://github.com/aos2458/launcher-driver-os) ซึ่งยังไม่ได้ระบุไลเซนส์ ถ้าจะนำไปใช้ต่อหรือเผยแพร่ ควรถามเจ้าของก่อน
+- ฟอนต์ [Prompt](https://fonts.google.com/specimen/Prompt) ใช้สัญญาอนุญาต [SIL Open Font License](android-app/app/src/main/assets/Prompt-OFL.txt)
+- Android Auto, Google Maps และชื่อแอปอื่นเป็นเครื่องหมายการค้าของเจ้าของ โปรเจ็กต์นี้ไม่มีส่วนเกี่ยวข้อง
