@@ -11,7 +11,7 @@ use crate::dsp_matcher::{
     build_default_main_row, detect_best_dsp_app, detect_best_map_app,
     detect_best_phone_app, detect_best_voice_app, InstalledApp,
 };
-use crate::layout::{Layout, LayoutOptions, Rect};
+use crate::layout::{Layout, LayoutOptions, Rect, VolumeCard};
 use crate::physics::{ListScroller, PagerPhysics, PAGE_COUNT};
 
 pub const SOLID_COLOR_SWATCHES: [u32; 6] = [
@@ -71,6 +71,8 @@ pub mod action_kind {
     pub const OPEN_WIFI: i32 = 24;
     pub const REBOOT: i32 = 25;
     pub const OPEN_PLAYER: i32 = 26;
+    pub const OPEN_ANDROID_AUTO: i32 = 27;
+    pub const USE_BUILTIN_WALLPAPER: i32 = 28;
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +275,7 @@ pub mod settings_id {
     pub const PICK_DSP_APP: i32 = 201;
     pub const PICK_MAP_APP: i32 = 203;
     pub const DRIVER_SIDE: i32 = 204;
+    pub const SKIN: i32 = 205;
     pub const WIFI_SETTINGS: i32 = 206;
 
     pub const EDIT_HOME_GRID: i32 = 300;
@@ -365,6 +368,7 @@ impl LauncherEngine {
         };
         // Trigger initial background build (Pure Black #000000 on first launch!)
         engine.push_action(action_kind::REBUILD_BG, String::new());
+        engine.ensure_picture();
         engine
     }
 
@@ -379,6 +383,7 @@ impl LauncherEngine {
     fn relayout(&mut self) {
         let opts = LayoutOptions {
             driver_right: self.config.driver_right,
+            wallpaper: self.config.wallpaper_skin,
         };
         self.layout = Layout::compute(self.layout.width, self.layout.height, self.layout.density, opts);
         self.layout_rev = self.layout_rev.wrapping_add(1);
@@ -448,6 +453,14 @@ impl LauncherEngine {
             self.save_config();
             self.push_action(action_kind::REBUILD_BG, String::new());
             self.show_toast("เปลี่ยนภาพพื้นหลังแล้ว");
+        }
+    }
+
+    /// The picture skin always has a picture: asks Java for the built-in one until the user picks another.
+    fn ensure_picture(&mut self) {
+        let c = &self.config;
+        if c.wallpaper_skin && c.bg_mode == BgMode::CustomImage && c.bg_image_path.is_empty() {
+            self.push_action(action_kind::USE_BUILTIN_WALLPAPER, String::new());
         }
     }
 
@@ -640,7 +653,7 @@ impl LauncherEngine {
                                 self.pressed_sidebar = -1;
                                 let page_w = self.layout.page_viewport.w.max(1.0);
                                 self.pager.drag_delta(-dx / page_w, dt);
-                            } else if self.pager.target_page == 0
+                            } else if self.dock_is_showing()
                                 && self.layout.home_dock_bg.contains(self.down_x, self.down_y)
                                 && total_dy.abs() > slop
                             {
@@ -713,6 +726,11 @@ impl LauncherEngine {
         }
     }
 
+    /// The picture skin keeps the dock in its bar on both pages.
+    fn dock_is_showing(&self) -> bool {
+        self.config.wallpaper_skin || self.pager.target_page == 0
+    }
+
     fn hit_sidebar(&self, x: f32, y: f32) -> i32 {
         if !self.layout.sidebar.contains(x, y) {
             return -1;
@@ -750,8 +768,8 @@ impl LauncherEngine {
             return;
         }
 
-        // Page 1: long press on the dock edits it
-        if self.pager.target_page != 0 {
+        // Long press on the dock edits it
+        if !self.dock_is_showing() {
             return;
         }
         if self.layout.home_dock_bg.contains(x, y) {
@@ -803,7 +821,10 @@ impl LauncherEngine {
             return;
         }
 
-        // 4. Active Page content taps
+        // 4. Dock, then the active page's content
+        if self.dock_is_showing() && self.handle_dock_tap(x, y) {
+            return;
+        }
         match self.pager.target_page {
             0 => self.handle_page1_tap(x, y),
             1 => self.handle_page2_tap(x, y),
@@ -895,10 +916,25 @@ impl LauncherEngine {
 
         if self.layout.info_card.contains(x, y) {
             self.refresh_weather();
-            return;
+        } else if self.layout.shortcut_auto.contains(x, y) {
+            self.push_action(action_kind::OPEN_ANDROID_AUTO, String::new());
+        } else if self.layout.shortcut_map.contains(x, y) {
+            self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
+        } else {
+            self.handle_volume_tap(self.layout.volume, x, y);
         }
+    }
 
-        // Home dock: the same five rects serve whichever row is showing
+    fn handle_volume_tap(&mut self, volume: VolumeCard, x: f32, y: f32) {
+        if volume.plus.contains(x, y) {
+            self.push_action(action_kind::VOLUME_UP, String::new());
+        } else if volume.minus.contains(x, y) {
+            self.push_action(action_kind::VOLUME_DOWN, String::new());
+        }
+    }
+
+    /// The same five rects serve whichever dock row is showing. Returns true when the tap was used.
+    fn handle_dock_tap(&mut self, x: f32, y: f32) -> bool {
         for col in 0..DOCK_COLS {
             let i = self.dock_pager.target_page * DOCK_COLS + col;
             if self.edit_mode
@@ -908,12 +944,12 @@ impl LauncherEngine {
                 self.config.home_slots[i] = None;
                 self.save_config();
                 self.show_toast(format!("ลบปุ่ม {} แล้ว", col + 1));
-                return;
+                return true;
             }
             if self.layout.home_slots[col].contains(x, y) {
                 if self.edit_mode {
                     self.open_overlay(Overlay::AppPicker(PickerTarget::HomeSlot(i)));
-                    return;
+                    return true;
                 }
                 match self.config.home_slots[i].clone() {
                     Some(slot) => {
@@ -928,9 +964,10 @@ impl LauncherEngine {
                         self.open_overlay(Overlay::AppPicker(PickerTarget::HomeSlot(i)));
                     }
                 }
-                return;
+                return true;
             }
         }
+        false
     }
 
     fn handle_page2_tap(&mut self, x: f32, y: f32) {
@@ -938,6 +975,8 @@ impl LauncherEngine {
             self.push_action(action_kind::LAUNCH_MAP, self.config.map_package.clone());
         } else if self.layout.drive_info_card.contains(x, y) {
             self.refresh_weather();
+        } else {
+            self.handle_volume_tap(self.layout.drive_volume, x, y);
         }
     }
 
@@ -1042,26 +1081,26 @@ impl LauncherEngine {
         }
         y += sw_h + sec_gap + sec_hdr_h;
 
-        // Section 2: driver side and the apps behind the main buttons (2x2)
+        // Section 2: skin and driver side, then the apps behind the main buttons and Wi-Fi
         let row_h = h * 0.098;
-        let app_ids = [
-            settings_id::DRIVER_SIDE,
-            settings_id::PICK_MAP_APP,
-            settings_id::PICK_DSP_APP,
-            settings_id::WIFI_SETTINGS,
+        let rows: [&[i32]; 2] = [
+            &[settings_id::SKIN, settings_id::DRIVER_SIDE],
+            &[settings_id::PICK_MAP_APP, settings_id::PICK_DSP_APP, settings_id::WIFI_SETTINGS],
         ];
-        for (idx, &id) in app_ids.iter().enumerate() {
-            let (row, col) = (idx / 2, idx % 2);
-            let item_w = (c.w - gap_x) / 2.0;
-            items.push(SettingsHitItem {
-                id,
-                rect: Rect::new(
-                    c.x + col as f32 * (item_w + gap_x),
-                    y + row as f32 * (row_h + gap_y),
-                    item_w,
-                    row_h,
-                ),
-            });
+        for (row, ids) in rows.iter().enumerate() {
+            let n = ids.len() as f32;
+            let item_w = (c.w - gap_x * (n - 1.0)) / n;
+            for (col, &id) in ids.iter().enumerate() {
+                items.push(SettingsHitItem {
+                    id,
+                    rect: Rect::new(
+                        c.x + col as f32 * (item_w + gap_x),
+                        y + row as f32 * (row_h + gap_y),
+                        item_w,
+                        row_h,
+                    ),
+                });
+            }
         }
         y += 2.0 * row_h + gap_y + sec_gap + sec_hdr_h;
 
@@ -1264,6 +1303,18 @@ impl LauncherEngine {
                     "ย้ายปุ่มไปฝั่งขวาแล้ว"
                 } else {
                     "ย้ายปุ่มไปฝั่งซ้ายแล้ว"
+                });
+            }
+            settings_id::SKIN => {
+                self.config.toggle_skin();
+                self.save_config();
+                self.relayout();
+                self.push_action(action_kind::REBUILD_BG, String::new());
+                self.ensure_picture();
+                self.show_toast(if self.config.wallpaper_skin {
+                    "ใช้หน้าตาแบบรูปพื้นหลังแล้ว"
+                } else {
+                    "กลับไปใช้หน้าตาแบบกระจกแล้ว"
                 });
             }
             settings_id::WIFI_SETTINGS => {

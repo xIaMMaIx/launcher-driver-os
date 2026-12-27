@@ -56,15 +56,30 @@ pub const SIDEBAR_COUNT: usize = 5;
 pub struct LayoutOptions {
     /// Steering wheel on the right (Thailand, UK, Japan): rail and controls go right.
     pub driver_right: bool,
+    /// Picture skin: cards along the bottom and one full-width bar instead of the side rail.
+    pub wallpaper: bool,
 }
 
 impl Default for LayoutOptions {
     fn default() -> Self {
         Self {
             driver_right: true,
+            wallpaper: false,
         }
     }
 }
+
+/// Volume card with its own buttons (picture skin only).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VolumeCard {
+    pub card: Rect,
+    pub minus: Rect,
+    pub plus: Rect,
+}
+
+/// Somewhere no touch or drawing reaches, for controls a skin does not have.
+const NOWHERE: Rect = Rect::new(-10_000.0, -10_000.0, 1.0, 1.0);
+const NO_VOLUME: VolumeCard = VolumeCard { card: NOWHERE, minus: NOWHERE, plus: NOWHERE };
 
 #[derive(Debug, Clone)]
 pub struct Layout {
@@ -109,6 +124,14 @@ pub struct Layout {
     pub modal_close_btn: Rect,
     pub app_reboot_btn: Rect,
     pub modal_content: Rect,
+
+    // --- Picture skin only ---
+    pub clock_area: Rect,
+    pub shortcut_card: Rect,
+    pub shortcut_auto: Rect,
+    pub shortcut_map: Rect,
+    pub volume: VolumeCard,
+    pub drive_volume: VolumeCard,
 }
 
 impl Default for Layout {
@@ -140,6 +163,9 @@ impl Layout {
         let h = height.max(360.0);
         let d = density.clamp(0.75, 4.5);
         let right = opts.driver_right;
+        if opts.wallpaper {
+            return Self::compute_wallpaper(w, h, d, right);
+        }
 
         // Rail on the driver's side
         let sb_w = (w * 0.074).clamp(h * 0.116, h * 0.145);
@@ -269,29 +295,7 @@ impl Layout {
             main_w - m_pad_x * 2.0,
             h - m_pad_y * 2.0,
         );
-        let close_sz = h * 0.075;
-        let modal_close_btn = Rect::new(
-            modal_panel.right() - close_sz - h * 0.022,
-            modal_panel.y + h * 0.018,
-            close_sz,
-            close_sz,
-        );
-        // Reboot pill in the app drawer header, left of the close button
-        let reboot_h = close_sz * 0.78;
-        let reboot_w = reboot_h * 2.9;
-        let app_reboot_btn = Rect::new(
-            modal_close_btn.x - reboot_w - h * 0.03,
-            modal_close_btn.cy() - reboot_h * 0.5,
-            reboot_w,
-            reboot_h,
-        );
-        let hdr_h = close_sz + h * 0.036;
-        let modal_content = Rect::new(
-            modal_panel.x + h * 0.03,
-            modal_panel.y + hdr_h,
-            modal_panel.w - h * 0.06,
-            (modal_panel.h - hdr_h - h * 0.025).max(100.0),
-        );
+        let (modal_close_btn, app_reboot_btn, modal_content) = modal_parts(modal_panel, h);
 
         Self {
             width: w,
@@ -327,8 +331,199 @@ impl Layout {
             modal_close_btn,
             app_reboot_btn,
             modal_content,
+            clock_area: NOWHERE,
+            shortcut_card: NOWHERE,
+            shortcut_auto: NOWHERE,
+            shortcut_map: NOWHERE,
+            volume: NO_VOLUME,
+            drive_volume: NO_VOLUME,
         }
     }
+
+    /// Picture skin: clock and weather over the picture, one row of cards, and a bar with the
+    /// page dots (far side), the dock (centre) and the system buttons (driver's side).
+    fn compute_wallpaper(w: f32, h: f32, d: f32, right: bool) -> Self {
+        let pad = (w * 0.0155).clamp(h * 0.018, h * 0.034);
+        let gap = h * 0.021;
+        let bar_h = h * 0.135;
+        let bar = Rect::new(0.0, h - bar_h, w, bar_h);
+        let page_viewport = Rect::new(0.0, 0.0, w, bar.y - gap);
+
+        // --- Bar ---
+        let cell = (bar_h * 0.95).min(w * 0.075);
+        let sys_w = cell * 3.0;
+        let edge = pad * 0.5;
+        let sidebar = Rect::new(if right { w - edge - sys_w } else { edge }, bar.y, sys_w, bar_h);
+        let mut sidebar_items = [NOWHERE; SIDEBAR_COUNT];
+        // Recent apps, app drawer, screen off; screen off stays at the screen edge
+        for k in 0..3 {
+            let col = if right { k } else { 2 - k };
+            sidebar_items[2 + k] = Rect::new(sidebar.x + col as f32 * cell, bar.y, cell, bar_h);
+        }
+        let dock_pad = h * 0.034;
+        let dock_w = cell * DOCK_COLS as f32 + dock_pad * 2.0;
+        let home_dock_bg = Rect::new((w - dock_w) * 0.5, bar.y, dock_w, bar_h);
+        let mut home_slots = [Rect::default(); DOCK_COLS];
+        let mut home_slot_delete = [Rect::default(); DOCK_COLS];
+        let badge = bar_h * 0.36;
+        for i in 0..DOCK_COLS {
+            let slot = Rect::new(home_dock_bg.x + dock_pad + i as f32 * cell, bar.y, cell, bar_h);
+            home_slots[i] = slot;
+            home_slot_delete[i] = Rect::new(slot.right() - badge, slot.y, badge, badge);
+        }
+        let dot_w = cell * 0.62;
+        let dots_x = if right { edge } else { w - edge - dot_w * PAGE_COUNT as f32 };
+        let mut page_dots = [Rect::default(); PAGE_COUNT];
+        for (i, dot) in page_dots.iter_mut().enumerate() {
+            *dot = Rect::new(dots_x + i as f32 * dot_w, bar.y, dot_w, bar_h);
+        }
+        // "Done" takes the place of the dots while editing, clear of the live map on page 2
+        let done_w = (home_dock_bg.x - pad * 2.0).min(bar_h * 2.3);
+        let done_h = bar_h * 0.62;
+        let done_x = if right { pad } else { w - pad - done_w };
+        let done_edit_btn = Rect::new(done_x, bar.cy() - done_h * 0.5, done_w, done_h);
+
+        // --- Page 1 ---
+        let clock_area = Rect::new(pad * 1.6, h * 0.035, w * 0.48, h * 0.20);
+        let chip_h = h * 0.105;
+        let chip_w = chip_h * 3.1;
+        let info_card = Rect::new(w - pad - chip_w, h * 0.035, chip_w, chip_h);
+
+        let card_h = h * 0.41;
+        let card_y = page_viewport.bottom() - card_h;
+        let row_w = w - pad * 2.0 - gap * 3.0;
+        // From the driver outwards: volume, music, speed, shortcuts
+        let shares = [0.205, 0.390, 0.170, 0.235];
+        let mut cards = [Rect::default(); 4];
+        let mut used = 0.0;
+        for (card, share) in cards.iter_mut().zip(shares) {
+            let cw = row_w * share;
+            let x = if right { w - pad - used - cw } else { pad + used };
+            *card = Rect::new(x, card_y, cw, card_h);
+            used += cw + gap;
+        }
+        let [volume_card, media_card, speed_card, shortcut_card] = cards;
+        let volume = volume_card_buttons(volume_card, card_h * 0.27, card_h * 0.055);
+
+        let mh = card_h;
+        let mp = (mh * 0.065).min(media_card.w * 0.05);
+        let open_h = mh * 0.155;
+        let open_w = (mh * 0.46).min(media_card.w * 0.36);
+        let media_open_btn =
+            Rect::new(media_card.right() - mp - open_w, media_card.y + mh * 0.115 - open_h * 0.5, open_w, open_h);
+        let art = (mh * 0.40).min(media_card.w * 0.32);
+        let album_art = Rect::new(media_card.x + mp, media_card.y + mh * 0.235 + (mh * 0.40 - art) * 0.5, art, art);
+        let text_x = album_art.right() + mp;
+        let media_progress =
+            Rect::new(text_x, media_card.y + mh * 0.605, media_card.right() - mp * 1.3 - text_x, (mh * 0.014).max(3.0));
+        let ctrl_h = mh * 0.24;
+        let ctrl_y = media_card.bottom() - mp - ctrl_h;
+        let ctrl_unit = (media_card.w - mp * 2.0 - gap) / 3.6;
+        let media_prev_btn = Rect::new(media_card.x + mp, ctrl_y, ctrl_unit, ctrl_h);
+        let media_play_btn = Rect::new(media_prev_btn.right() + gap * 0.5, ctrl_y, ctrl_unit * 1.6, ctrl_h);
+        let media_next_btn = Rect::new(media_play_btn.right() + gap * 0.5, ctrl_y, ctrl_unit, ctrl_h);
+
+        let sp = card_h * 0.055;
+        let row_h = (card_h * 0.79 - sp * 2.0) * 0.5;
+        let shortcut_auto = Rect::new(shortcut_card.x + sp, shortcut_card.y + card_h * 0.21, shortcut_card.w - sp * 2.0, row_h);
+        let shortcut_map = Rect::new(shortcut_auto.x, shortcut_auto.bottom() + sp, shortcut_auto.w, row_h);
+
+        // --- Page 2 ---
+        let area = Rect::new(pad, pad, w - pad * 2.0, page_viewport.bottom() - pad);
+        let (near, map_card) = split_columns(area, 0.36, gap, right);
+        let stack = near.h - gap * 4.0;
+        let mut y = near.y;
+        let mut next = |share: f32| {
+            let r = Rect::new(near.x, y, near.w, stack * share);
+            y = r.bottom() + gap;
+            r
+        };
+        let drive_info_card = next(0.34);
+        let drive_speed_card = next(0.21);
+        let heading_card = next(0.13);
+        let drive_volume_card = next(0.15);
+        let map_launch_btn = next(0.17);
+        let vp = drive_volume_card.h * 0.12;
+        let drive_volume = volume_card_buttons(drive_volume_card, drive_volume_card.h - vp * 2.0, vp);
+
+        // --- Panel over the page; the bar stays reachable below it ---
+        let panel_w = (w - pad * 4.0).min(h * 1.9);
+        let panel_y = h * 0.03;
+        let modal_panel = Rect::new((w - panel_w) * 0.5, panel_y, panel_w, bar.y - panel_y * 2.0);
+        let (modal_close_btn, app_reboot_btn, modal_content) = modal_parts(modal_panel, h);
+
+        Self {
+            width: w,
+            height: h,
+            density: d,
+            sidebar,
+            sidebar_items,
+            page_viewport,
+            bottom_bar: bar,
+            page_dots,
+            done_edit_btn,
+            prev_page_btn: NOWHERE,
+            page_counter_rect: NOWHERE,
+            next_page_btn: NOWHERE,
+            media_card,
+            album_art,
+            media_progress,
+            media_prev_btn,
+            media_play_btn,
+            media_next_btn,
+            media_open_btn,
+            info_card,
+            speed_card,
+            home_dock_bg,
+            home_slots,
+            home_slot_delete,
+            map_card,
+            drive_speed_card,
+            drive_info_card,
+            heading_card,
+            map_launch_btn,
+            modal_panel,
+            modal_close_btn,
+            app_reboot_btn,
+            modal_content,
+            clock_area,
+            shortcut_card,
+            shortcut_auto,
+            shortcut_map,
+            volume,
+            drive_volume,
+        }
+    }
+}
+
+/// Minus and plus fill the bottom of a tall card, or the driver-independent right part of a flat one.
+fn volume_card_buttons(card: Rect, btn_h: f32, pad: f32) -> VolumeCard {
+    let y = card.bottom() - pad - btn_h;
+    let tall = card.h > card.w * 0.6;
+    let left = if tall { card.x + pad } else { card.x + card.w * 0.42 };
+    let btn_w = (card.right() - pad * 2.0 - left) * 0.5;
+    VolumeCard {
+        card,
+        minus: Rect::new(left, y, btn_w, btn_h),
+        plus: Rect::new(left + btn_w + pad, y, btn_w, btn_h),
+    }
+}
+
+/// Close button, reboot pill (app drawer only) and content area inside an overlay panel.
+fn modal_parts(panel: Rect, h: f32) -> (Rect, Rect, Rect) {
+    let close_sz = h * 0.075;
+    let close = Rect::new(panel.right() - close_sz - h * 0.022, panel.y + h * 0.018, close_sz, close_sz);
+    let reboot_h = close_sz * 0.78;
+    let reboot_w = reboot_h * 2.9;
+    let reboot = Rect::new(close.x - reboot_w - h * 0.03, close.cy() - reboot_h * 0.5, reboot_w, reboot_h);
+    let hdr_h = close_sz + h * 0.036;
+    let content = Rect::new(
+        panel.x + h * 0.03,
+        panel.y + hdr_h,
+        panel.w - h * 0.06,
+        (panel.h - hdr_h - h * 0.025).max(100.0),
+    );
+    (close, reboot, content)
 }
 
 /// Equal edge-to-edge dock cells, so divider lines sit on every slot boundary.

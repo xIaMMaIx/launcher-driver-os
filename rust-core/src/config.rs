@@ -68,6 +68,14 @@ impl BgMode {
     }
 }
 
+/// Background of the skin that is not showing, so each skin keeps its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Background {
+    pub mode: BgMode,
+    pub solid_color: u32,
+    pub image_path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSlot {
     pub package_name: String,
@@ -89,9 +97,12 @@ pub struct LauncherConfig {
     pub dock_version: i32,
     /// Steering wheel on the right: controls go to the right side of the screen.
     pub driver_right: bool,
+    /// Full-screen picture with a row of flat cards, instead of the smoked-glass panels.
+    pub wallpaper_skin: bool,
     pub bg_mode: BgMode,
     pub bg_solid_color: u32,
     pub bg_image_path: String,
+    pub other_bg: Background,
     pub home_slots: [Option<AppSlot>; MAX_HOME_SLOTS],
     pub dsp_package: String,
     pub dsp_label: String,
@@ -113,6 +124,13 @@ impl Default for LauncherConfig {
             bg_mode: BgMode::PureBlack,
             bg_solid_color: 0xFF000000,
             bg_image_path: String::new(),
+            wallpaper_skin: false,
+            // A picture skin without a picture yet: the first switch asks Java for a built-in one
+            other_bg: Background {
+                mode: BgMode::CustomImage,
+                solid_color: 0xFF000000,
+                image_path: String::new(),
+            },
             home_slots: Default::default(),
             dsp_package: String::new(),
             dsp_label: String::new(),
@@ -127,6 +145,13 @@ impl Default for LauncherConfig {
 }
 
 impl LauncherConfig {
+    pub fn toggle_skin(&mut self) {
+        self.wallpaper_skin = !self.wallpaper_skin;
+        std::mem::swap(&mut self.bg_mode, &mut self.other_bg.mode);
+        std::mem::swap(&mut self.bg_solid_color, &mut self.other_bg.solid_color);
+        std::mem::swap(&mut self.bg_image_path, &mut self.other_bg.image_path);
+    }
+
     /// Returns number of occupied slots in the Page 1 Home Dock.
     pub fn home_slot_count(&self) -> usize {
         self.home_slots.iter().filter(|s| s.is_some()).count()
@@ -169,6 +194,10 @@ impl LauncherConfig {
         out.push_str(&format!("bg_mode={}\n", self.bg_mode as i32));
         out.push_str(&format!("bg_solid_color={:08X}\n", self.bg_solid_color));
         out.push_str(&format!("bg_image_path={}\n", escape(&self.bg_image_path)));
+        out.push_str(&format!("skin={}\n", if self.wallpaper_skin { "wallpaper" } else { "glass" }));
+        out.push_str(&format!("other_bg_mode={}\n", self.other_bg.mode as i32));
+        out.push_str(&format!("other_bg_solid_color={:08X}\n", self.other_bg.solid_color));
+        out.push_str(&format!("other_bg_image_path={}\n", escape(&self.other_bg.image_path)));
         out.push_str(&format!("dsp_package={}\n", escape(&self.dsp_package)));
         out.push_str(&format!("dsp_label={}\n", escape(&self.dsp_label)));
         out.push_str(&format!("map_package={}\n", escape(&self.map_package)));
@@ -216,6 +245,18 @@ impl LauncherConfig {
                     }
                 }
                 "bg_image_path" => cfg.bg_image_path = unescape(v),
+                "skin" => cfg.wallpaper_skin = v == "wallpaper",
+                "other_bg_mode" => {
+                    if let Ok(n) = v.parse::<i32>() {
+                        cfg.other_bg.mode = BgMode::from_i32(n);
+                    }
+                }
+                "other_bg_solid_color" => {
+                    if let Ok(c) = u32::from_str_radix(v, 16) {
+                        cfg.other_bg.solid_color = c;
+                    }
+                }
+                "other_bg_image_path" => cfg.other_bg.image_path = unescape(v),
                 "dsp_package" => cfg.dsp_package = unescape(v),
                 "dsp_label" => cfg.dsp_label = unescape(v),
                 "map_package" => cfg.map_package = unescape(v),

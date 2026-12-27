@@ -17,6 +17,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +30,8 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
     private static final int REQ_PICK_WALLPAPER = 401;
     private static final int REQ_PERMISSIONS = 402;
+    private static final int REQ_PICTURES = 403;
+    private WallpaperPicker wallpaperPicker;
 
     private LauncherView launcherView;
     private MapPane mapPane;
@@ -142,6 +145,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     protected void onDestroy() {
         CarNotificationListener.setNavigationCallback(null);
         handler.removeCallbacksAndMessages(null);
+        if (wallpaperPicker != null) wallpaperPicker.close();
         if (mapPane != null) mapPane.release();
         unregisterSystemReceivers();
         if (systemBridge != null) {
@@ -248,6 +252,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PICTURES && wallpaperPicker != null) {
+            wallpaperPicker.refresh();
+        }
         if (requestCode == REQ_PERMISSIONS && systemBridge != null) {
             systemBridge.startLocationUpdates();
             systemBridge.refreshBluetoothAsync();
@@ -258,26 +265,57 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_PICK_WALLPAPER && resultCode == RESULT_OK && data != null) {
-            final Uri uri = data.getData();
-            if (uri != null && systemBridge != null && launcherView != null) {
-                final int w = Math.max(launcherView.getWidth(), 1024);
-                final int h = Math.max(launcherView.getHeight(), 600);
-                new Thread(() -> {
-                    String savedPath = systemBridge.importWallpaperUri(uri, w, h);
-                    if (savedPath != null) {
-                        handler.post(() -> {
-                            NativeBridge.nativeSetCustomBgImage(savedPath);
-                            launcherView.drainRustActions();
-                            launcherView.syncFromRust();
-                            launcherView.invalidate();
-                        });
-                    }
-                }).start();
-            }
+            applyWallpaper(data.getData());
         }
     }
 
+    private void applyWallpaper(Uri uri) {
+        if (uri == null || systemBridge == null || launcherView == null) return;
+        launcherView.syncFromRust(); // the skin may have changed in the touch that brought us here
+        android.graphics.Point screen = new android.graphics.Point();
+        getWindowManager().getDefaultDisplay().getRealSize(screen);
+        final int w = Math.max(screen.x, screen.y);
+        final int h = Math.min(screen.x, screen.y);
+        final boolean pictureSkin = launcherView.isWallpaperSkin();
+        new Thread(() -> {
+            String savedPath = systemBridge.importWallpaperUri(uri, w, h, pictureSkin);
+            handler.post(() -> {
+                if (savedPath == null) {
+                    Toast.makeText(this, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                // The skin may have been switched while the picture was loading
+                if (launcherView.isWallpaperSkin() != pictureSkin) return;
+                NativeBridge.nativeSetCustomBgImage(savedPath);
+                launcherView.drainRustActions();
+                launcherView.syncFromRust();
+                launcherView.invalidate();
+            });
+        }).start();
+    }
+
     private void openWallpaperPicker() {
+        if (wallpaperPicker != null) wallpaperPicker.close();
+        wallpaperPicker = new WallpaperPicker(this, new WallpaperPicker.Callback() {
+            @Override
+            public void onPicked(Uri uri) {
+                applyWallpaper(uri);
+            }
+
+            @Override
+            public void onPermissionNeeded(String permission) {
+                requestPermissions(new String[]{permission}, REQ_PICTURES);
+            }
+
+            @Override
+            public void onOtherApp() {
+                openSystemPicturePicker();
+            }
+        });
+        wallpaperPicker.show();
+    }
+
+    private void openSystemPicturePicker() {
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -363,6 +401,14 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 break;
             case NativeBridge.ACTION_OPEN_PLAYER:
                 systemBridge.openPlayer(arg);
+                break;
+            case NativeBridge.ACTION_OPEN_ANDROID_AUTO:
+                if (!systemBridge.openAndroidAuto()) {
+                    Toast.makeText(this, "จอนี้ไม่มี ZLink จึงเปิด Android Auto ไม่ได้", Toast.LENGTH_SHORT).show();
+                }
+                break;
+            case NativeBridge.ACTION_USE_BUILTIN_WALLPAPER:
+                applyWallpaper(WallpaperPicker.DEFAULT);
                 break;
             case NativeBridge.ACTION_REBOOT:
                 if (systemBridge.canReboot()) {

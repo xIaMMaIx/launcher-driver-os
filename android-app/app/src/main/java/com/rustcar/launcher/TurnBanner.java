@@ -37,7 +37,7 @@ final class TurnBanner extends LinearLayout {
         lines = new LinearLayout(context);
         lines.setOrientation(VERTICAL);
         headline = line(context, Color.WHITE, 1);
-        headline.setTypeface(headline.getTypeface(), android.graphics.Typeface.BOLD);
+        headline.setTypeface(Fonts.semiBold(context));
         detail = line(context, 0xFFEAF6F1, 2);
         trip = line(context, 0xFFA9D8C6, 1);
         addView(lines, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
@@ -47,6 +47,7 @@ final class TurnBanner extends LinearLayout {
     private TextView line(Context context, int color, int maxLines) {
         TextView t = new TextView(context);
         t.setTextColor(color);
+        t.setTypeface(Fonts.regular(context));
         t.setMaxLines(maxLines);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setIncludeFontPadding(false);
@@ -69,9 +70,9 @@ final class TurnBanner extends LinearLayout {
         iconLp.rightMargin = pad;
         icon.setLayoutParams(iconLp);
 
-        headline.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.064f);
-        detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.044f);
-        trip.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.034f);
+        headline.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.064f * Fonts.SCALE);
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.044f * Fonts.SCALE);
+        trip.setTextSize(TypedValue.COMPLEX_UNIT_PX, cardH * 0.034f * Fonts.SCALE);
         detail.setPadding(0, pad / 4, 0, 0);
         trip.setPadding(0, pad / 4, 0, 0);
     }

@@ -357,7 +357,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
     let buf = with_engine(|e| {
         let l = &e.layout;
         // Order is mirrored by the R_* constants in LauncherView.java
-        let mut v = Vec::with_capacity(172);
+        let mut v = Vec::with_capacity(212);
         push_rect(&mut v, l.sidebar); // 0
         l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..24
         push_rect(&mut v, l.page_viewport); // 24
@@ -388,6 +388,15 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
         push_rect(&mut v, l.modal_content); // 160..164
         push_rect(&mut v, l.media_open_btn); // 164..168
         push_rect(&mut v, l.app_reboot_btn); // 168..172
+        push_rect(&mut v, l.clock_area); // 172
+        push_rect(&mut v, l.shortcut_card); // 176
+        push_rect(&mut v, l.shortcut_auto); // 180
+        push_rect(&mut v, l.shortcut_map); // 184
+        for vol in [l.volume, l.drive_volume] { // 188..200, 200..212
+            push_rect(&mut v, vol.card);
+            push_rect(&mut v, vol.minus);
+            push_rect(&mut v, vol.plus);
+        }
         v
     });
     write_float_array(env, out_arr, &buf)
@@ -421,7 +430,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [13] unused (0)
 ///   [14] gps_has_fix (0/1)
 ///   [15] driver_right (0/1)
-///   [16] unused (0)
+///   [16] wallpaper_skin (0/1)
 ///   [17] use_24h (0/1)
 ///   [18] use_celsius (0/1)
 ///   [19] volume_pct (0..100)
@@ -485,7 +494,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             0,
             if e.gps.has_fix { 1 } else { 0 },
             if e.config.driver_right { 1 } else { 0 },
-            0,
+            if e.config.wallpaper_skin { 1 } else { 0 },
             if e.config.use_24h { 1 } else { 0 },
             if e.config.use_celsius { 1 } else { 0 },
             e.volume_pct,
@@ -695,7 +704,7 @@ mod tests {
                     w,
                     h,
                     d,
-                    layout::LayoutOptions { driver_right },
+                    layout::LayoutOptions { driver_right, wallpaper: false },
                 );
                 let ctx = format!("{w}x{h} right={driver_right}");
                 let page1 = [l.media_card, l.info_card, l.speed_card, l.home_dock_bg];
@@ -735,6 +744,127 @@ mod tests {
                 assert!(l.home_slots[0].x < l.home_slots[4].x, "{ctx}: dock order");
             }
         }
+    }
+
+    #[test]
+    fn test_wallpaper_skin_layout() {
+        for (w, h, d) in SCREENS {
+            for driver_right in [true, false] {
+                let l = layout::Layout::compute(w, h, d, layout::LayoutOptions { driver_right, wallpaper: true });
+                let ctx = format!("{w}x{h} right={driver_right}");
+                let page1 = [l.clock_area, l.info_card, l.shortcut_card, l.speed_card, l.media_card, l.volume.card];
+                let page2 = [
+                    l.map_card, l.drive_info_card, l.drive_speed_card, l.heading_card, l.drive_volume.card, l.map_launch_btn,
+                ];
+                let bar = [l.page_dots[0], l.page_dots[1], l.home_dock_bg, l.sidebar];
+                let editing_bar = [l.done_edit_btn, l.home_dock_bg, l.sidebar];
+                let media = [
+                    l.album_art, l.media_progress, l.media_prev_btn, l.media_play_btn, l.media_next_btn, l.media_open_btn,
+                ];
+                let shortcuts = [l.shortcut_auto, l.shortcut_map];
+                let volume = [l.volume.minus, l.volume.plus];
+                let volume2 = [l.drive_volume.minus, l.drive_volume.plus];
+                let groups: [(&[Rect], Rect); 8] = [
+                    (&page1, l.page_viewport),
+                    (&page2, l.page_viewport),
+                    (&bar, l.bottom_bar),
+                    (&editing_bar, l.bottom_bar),
+                    (&media, l.media_card),
+                    (&shortcuts, l.shortcut_card),
+                    (&volume, l.volume.card),
+                    (&volume2, l.drive_volume.card),
+                ];
+                for (group, outer) in groups {
+                    for (i, a) in group.iter().enumerate() {
+                        assert!(a.w > 0.0 && a.h > 0.0, "{ctx}: empty rect {i}");
+                        assert!(
+                            a.x >= outer.x - 0.5
+                                && a.right() <= outer.right() + 0.5
+                                && a.y >= outer.y - 0.5
+                                && a.bottom() <= outer.bottom() + 0.5,
+                            "{ctx}: {a:?} outside {outer:?}"
+                        );
+                        for b in &group[i + 1..] {
+                            let apart = a.right() <= b.x + 0.5
+                                || b.right() <= a.x + 0.5
+                                || a.bottom() <= b.y + 0.5
+                                || b.bottom() <= a.y + 0.5;
+                            assert!(apart, "{ctx}: {a:?} overlaps {b:?}");
+                        }
+                    }
+                }
+                let nearer = |a: Rect, b: Rect| if driver_right { a.x > b.x } else { a.x < b.x };
+                assert!(nearer(l.volume.card, l.media_card) && nearer(l.media_card, l.speed_card), "{ctx}: cards");
+                assert!(nearer(l.sidebar, l.home_dock_bg), "{ctx}: system buttons");
+                assert!(l.home_slots[0].x < l.home_slots[4].x, "{ctx}: dock order");
+                assert!(l.modal_panel.bottom() <= l.bottom_bar.y, "{ctx}: panel covers the bar");
+            }
+        }
+    }
+
+    #[test]
+    fn test_wallpaper_skin_switch_and_taps() {
+        use state::action_kind as k;
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 800.0, 1.0);
+        engine.config.bg_mode = BgMode::CarbonFiber;
+        while engine.pop_action().is_some() {}
+
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::SKIN);
+        assert!(engine.config.wallpaper_skin);
+        assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
+        assert_eq!(engine.pop_action().unwrap().kind, k::USE_BUILTIN_WALLPAPER, "no picture chosen yet");
+        engine.set_custom_bg_image("/p.jpg".into());
+        while engine.pop_action().is_some() {}
+        let saved = LauncherConfig::deserialize(&engine.config.serialize());
+        assert!(saved.wallpaper_skin);
+        assert_eq!(saved.bg_image_path, "/p.jpg");
+        assert_eq!(saved.other_bg.mode, BgMode::CarbonFiber);
+        engine.overlay = Overlay::None;
+
+        let l = engine.layout.clone();
+        for (r, kind) in [
+            (l.volume.plus, k::VOLUME_UP),
+            (l.volume.minus, k::VOLUME_DOWN),
+            (l.shortcut_auto, k::OPEN_ANDROID_AUTO),
+            (l.shortcut_map, k::LAUNCH_MAP),
+            (l.media_play_btn, k::MEDIA_PLAY_PAUSE),
+            (l.info_card, k::REFRESH_WEATHER),
+        ] {
+            tap(&mut engine, r);
+            assert_eq!(engine.pop_action().map(|a| a.kind), Some(kind));
+            assert!(engine.pop_action().is_none());
+        }
+
+        // The dock works and swipes on page 2 as well
+        engine.config.home_slots[DOCK_COLS] = Some(AppSlot::new("com.syu.radio", "Radio"));
+        engine.pager.jump_immediate(1);
+        let (x, y) = (l.home_slots[0].cx(), l.home_slots[0].cy());
+        engine.on_touch(0, x, y, 100);
+        engine.on_touch(1, x, y - 40.0, 140);
+        engine.on_touch(1, x, y - 100.0, 180);
+        engine.on_touch(2, x, y - 100.0, 200);
+        assert_eq!(engine.dock_pager.target_page, 1);
+        tap(&mut engine, l.home_slots[0]);
+        assert_eq!(engine.pop_action().unwrap().arg, "com.syu.radio");
+        tap(&mut engine, l.drive_volume.plus);
+        assert_eq!(engine.pop_action().unwrap().kind, k::VOLUME_UP);
+        tap(&mut engine, l.page_dots[0]);
+        assert_eq!(engine.pager.target_page, 0);
+
+        // The bar's app button still toggles the drawer while it is open
+        for expected in [Overlay::AppDrawer, Overlay::None] {
+            tap(&mut engine, l.sidebar_items[3]);
+            assert_eq!(engine.overlay, expected);
+        }
+
+        // Switching back restores the old background and layout
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::SKIN);
+        assert_eq!(engine.config.bg_mode, BgMode::CarbonFiber);
+        assert!(!engine.layout.volume.card.contains(640.0, 400.0));
+        assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
     }
 
     #[test]
@@ -1297,7 +1427,7 @@ mod tests {
             engine.resize(w, h, d);
             let c = engine.layout.modal_content;
             let (items, total_h) = engine.compute_settings_layout();
-            assert_eq!(items.len(), 24, "{}x{}: expected 24 settings controls", w, h);
+            assert_eq!(items.len(), 25, "{}x{}: expected 25 settings controls", w, h);
 
             // Must fill modal_content cleanly (~88%-100% of modal height) with zero giant bottom dead void!
             let fill_ratio = total_h / c.h;

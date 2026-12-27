@@ -202,6 +202,14 @@ public final class SystemBridge {
         openMediaApp(pkg);
     }
 
+    public String androidAutoComponent() {
+        return ZLINK_AUTO;
+    }
+
+    public boolean openAndroidAuto() {
+        return launchPackage(ZLINK_AUTO);
+    }
+
     private void startZlinkMedia() {
         if (zlinkMedia != null) return;
         try {
@@ -687,6 +695,9 @@ public final class SystemBridge {
         restoreLastWeather();
         startWeatherSync(true);
         syncVolumeToRust(false);
+        readVolumeLevel();
+        // Knob, steering wheel and other apps change the volume too; every change lands in this table
+        appCtx.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
     }
 
     public void resume() {
@@ -734,6 +745,7 @@ public final class SystemBridge {
         mainHandler.removeCallbacks(mediaProgressTicker);
         stopWeatherSync();
         pauseLocationUpdates();
+        appCtx.getContentResolver().unregisterContentObserver(volumeObserver);
         unregisterPowerAndAccReceiver();
         unregisterMediaBroadcastReceiver();
         if (zlinkMedia != null) {
@@ -1103,6 +1115,33 @@ public final class SystemBridge {
     // Volume
     // -------------------------------------------------------------------------
 
+    private int volumeLevel = -1;
+    private final android.database.ContentObserver volumeObserver = new android.database.ContentObserver(mainHandler) {
+        @Override
+        public void onChange(boolean selfChange) {
+            readVolumeLevel();
+        }
+    };
+
+    /** Level as the unit itself counts it (NWD: 0 to 40), or -1 when unknown. */
+    public int getVolumeLevel() {
+        return volumeLevel;
+    }
+
+    private void readVolumeLevel() {
+        int level = -1;
+        try {
+            ContentResolver cr = appCtx.getContentResolver();
+            if (Settings.System.getInt(cr, "mcu_max_volume", 0) > 0) {
+                level = Settings.System.getInt(cr, "mcu_system_volume", -1);
+            }
+            if (level < 0 && audioManager != null) level = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        } catch (Throwable ignored) {}
+        if (level == volumeLevel) return;
+        volumeLevel = level;
+        listener.onSystemStateUpdated();
+    }
+
     private int nwdVolumeTarget;
     private long nwdVolumeTargetAtMs;
 
@@ -1141,6 +1180,7 @@ public final class SystemBridge {
                     up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
                     0);
             syncVolumeToRust(true);
+            readVolumeLevel();
         } catch (Throwable ignored) {}
     }
 
@@ -2484,13 +2524,20 @@ public final class SystemBridge {
     // Safe Memory-Bounded Wallpaper Import (never OOMs 1GB Android 7.1!)
     // -------------------------------------------------------------------------
 
-    public String importWallpaperUri(Uri uri, int targetW, int targetH) {
+    private InputStream openPicture(Uri uri) throws java.io.IOException {
+        return WallpaperPicker.DEFAULT.equals(uri)
+                ? appCtx.getAssets().open(WallpaperPicker.DEFAULT_ASSET)
+                : appCtx.getContentResolver().openInputStream(uri);
+    }
+
+    /** @param pictureSkin keep the picture's own brightness; the glass skin darkens it behind its panels */
+    public String importWallpaperUri(Uri uri, int targetW, int targetH, boolean pictureSkin) {
         int tw = Math.max(640, Math.min(targetW, 1920));
         int th = Math.max(360, Math.min(targetH, 1080));
         try {
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
-            try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
+            try (InputStream is = openPicture(uri)) {
                 if (is == null) return null;
                 BitmapFactory.decodeStream(is, null, bounds);
             }
@@ -2504,7 +2551,7 @@ public final class SystemBridge {
             opts.inSampleSize = sample;
             opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
             Bitmap decoded;
-            try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
+            try (InputStream is = openPicture(uri)) {
                 if (is == null) return null;
                 decoded = BitmapFactory.decodeStream(is, null, opts);
             }
@@ -2517,13 +2564,13 @@ public final class SystemBridge {
             float sw = decoded.getWidth() * scale;
             float sh = decoded.getHeight() * scale;
             android.graphics.RectF dst = new android.graphics.RectF((tw - sw) * 0.5f, (th - sh) * 0.5f, (tw + sw) * 0.5f, (th + sh) * 0.5f);
-            c.drawBitmap(decoded, null, dst, null);
+            c.drawBitmap(decoded, null, dst, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
             decoded.recycle();
 
             // Apply Rust vignette scrim so dashboard text remains crisp!
-            NativeBridge.nativeRenderBackground(out, 6);
+            if (!pictureSkin) NativeBridge.nativeRenderBackground(out, 6);
 
-            File outFile = new File(appCtx.getFilesDir(), "custom_bg.jpg");
+            File outFile = new File(appCtx.getFilesDir(), pictureSkin ? "custom_bg_picture.jpg" : "custom_bg.jpg");
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
                 out.compress(Bitmap.CompressFormat.JPEG, 88, fos);
             }
