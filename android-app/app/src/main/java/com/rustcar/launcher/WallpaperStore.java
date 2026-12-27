@@ -83,7 +83,7 @@ final class WallpaperStore {
         return f;
     }
 
-    private static InputStream open(Context ctx, Uri uri) throws IOException {
+    static InputStream open(Context ctx, Uri uri) throws IOException {
         InputStream in = WallpaperPicker.DEFAULT.equals(uri)
                 ? ctx.getAssets().open(WallpaperPicker.DEFAULT_ASSET)
                 : ctx.getContentResolver().openInputStream(uri);
@@ -170,7 +170,7 @@ final class WallpaperStore {
         }
     }
 
-    private static void write(Bitmap b, File file, int quality) throws IOException {
+    static void write(Bitmap b, File file, int quality) throws IOException {
         File tmp = new File(file.getPath() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             if (!b.compress(Bitmap.CompressFormat.JPEG, quality, out)) throw new IOException("compress");

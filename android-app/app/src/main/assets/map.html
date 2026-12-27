@@ -47,6 +47,7 @@ function swap() {
   shown = pending;
   pending = null;
   touchedAt = 0;
+  document.title = 'shown'; // tells the app that a map is on screen
   shown.frame.className = 'on';
   if (old) old.frame.remove();
   place();

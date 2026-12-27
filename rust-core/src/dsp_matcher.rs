@@ -1,8 +1,7 @@
 //! Intelligent Android Car Head-Unit App Matcher in Rust.
 //! Auto-detects factory DSP / Equalizer APKs (FYT/SYU, Topway TS7/TS10/TS18,
 //! Microntek/HCT/PX5/PX6, Allwinner T3/T5, MTK AC8227L, XYAuto, NWD, Jancar,
-//! AOSP MusicFX, Dolby, Viper4Android, Wavelet, JamesDSP), Navigation/Map apps,
-//! CarPlay/Android Auto bridge apps, Radio/DAB, Bluetooth Music, and Phone apps.
+//! AOSP MusicFX, Dolby, Viper4Android, Wavelet, JamesDSP), map apps, and the radio and USB music apps.
 
 use crate::config::{
     AppSlot, INTERNAL_MAP_PKG, INTERNAL_RADIO_PKG, INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG,
@@ -205,12 +204,4 @@ pub fn build_default_main_row(apps: &[InstalledApp]) -> [Option<AppSlot>; DOCK_C
         bind(None, INTERNAL_SETTINGS_PKG, "ตั้งค่า"),
         None, // left for the user
     ]
-}
-
-pub fn detect_best_phone_app(apps: &[InstalledApp]) -> Option<&InstalledApp> {
-    find_best_matching(
-        apps,
-        &["btphone", "syu.bt", "tw.bt", "microntek.bt", "dialer", "android.phone", "telecom"],
-        &["bt phone", "bluetooth", "phone", "dialer", "โทรศัพท์"],
-    )
 }

@@ -5,11 +5,10 @@ use std::collections::VecDeque;
 
 use crate::config::{
     AppSlot, BgMode, LauncherConfig, DOCK_COLS, DOCK_VERSION, INTERNAL_MAP_PKG, INTERNAL_RADIO_PKG,
-    INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG, INTERNAL_USB_MUSIC_PKG,
+    INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG, INTERNAL_USB_MUSIC_PKG, MAX_CARD_CLEAR,
 };
 use crate::dsp_matcher::{
-    build_default_main_row, BUILT_IN_BUTTONS, detect_best_dsp_app, detect_best_map_app,
-    detect_best_phone_app, InstalledApp,
+    build_default_main_row, detect_best_dsp_app, detect_best_map_app, InstalledApp, BUILT_IN_BUTTONS,
 };
 use crate::layout::{Layout, LayoutOptions, Rect, VolumeCard};
 use crate::physics::{ListScroller, PagerPhysics, PAGE_COUNT};
@@ -45,41 +44,36 @@ pub struct Action {
 }
 
 pub mod action_kind {
-    pub const NONE: i32 = 0;
     pub const LAUNCH_PACKAGE: i32 = 1;
     pub const LAUNCH_DSP: i32 = 2;
     pub const LAUNCH_MAP: i32 = 3;
-    pub const LAUNCH_PHONE: i32 = 5;
     pub const VOLUME_UP: i32 = 6;
     pub const VOLUME_DOWN: i32 = 7;
     pub const MEDIA_PREV: i32 = 8;
     pub const MEDIA_PLAY_PAUSE: i32 = 9;
     pub const MEDIA_NEXT: i32 = 10;
     pub const OPEN_MEDIA_APP: i32 = 11;
-    pub const OPEN_BLUETOOTH: i32 = 12;
     pub const REFRESH_WEATHER: i32 = 13;
     pub const PICK_GALLERY_IMAGE: i32 = 14;
     pub const OPEN_HOME_SETTINGS: i32 = 15;
     pub const OPEN_NOTIFICATION_ACCESS: i32 = 16;
-    pub const REQUEST_PERMISSIONS: i32 = 17;
     pub const REBUILD_BG: i32 = 19;
     pub const OPEN_SYSTEM_SETTINGS: i32 = 20;
     pub const SET_SCREEN_OFF: i32 = 21;
     pub const MEDIA_SEEK: i32 = 22;
-    pub const OPEN_RECENTS: i32 = 23;
     pub const OPEN_WIFI: i32 = 24;
     pub const REBOOT: i32 = 25;
     pub const OPEN_PLAYER: i32 = 26;
     pub const OPEN_ANDROID_AUTO: i32 = 27;
     pub const USE_BUILTIN_WALLPAPER: i32 = 28;
     pub const EDIT_VOLUME_LOCK: i32 = 29;
+    pub const EDIT_SLIDESHOW: i32 = 30;
 }
 
 #[derive(Debug, Clone)]
 pub struct MediaState {
     pub title: String,
     pub artist: String,
-    pub album: String,
     pub package_name: String,
     pub is_playing: bool,
     pub progress: f32,    // 0.0 ..= 1.0
@@ -92,7 +86,6 @@ impl Default for MediaState {
         Self {
             title: "ยังไม่มีเพลงเล่น".to_string(),
             artist: "แตะรูปปกเพื่อเปิดแอปเพลง".to_string(),
-            album: String::new(),
             package_name: String::new(),
             is_playing: false,
             progress: 0.0,
@@ -120,12 +113,9 @@ pub mod weather_cond {
 #[derive(Debug, Clone)]
 pub struct WeatherState {
     pub temp_c: i32,
-    pub feels_like_c: i32,
     pub wmo_code: i32,
     pub is_day: bool,
     pub wind_kmh: i32,
-    pub gust_kmh: i32,
-    pub humidity_pct: i32, // -1 if unknown, 0..=100
     pub has_data: bool,
     pub condition_code: i32, // weather_cond::0..=11
     pub location: String,
@@ -135,12 +125,9 @@ impl Default for WeatherState {
     fn default() -> Self {
         Self {
             temp_c: 28,
-            feels_like_c: 28,
             wmo_code: 0,
             is_day: true,
             wind_kmh: 0,
-            gust_kmh: 0,
-            humidity_pct: -1,
             has_data: false,
             condition_code: weather_cond::CLEAR_DAY,
             location: "".to_string(),
@@ -191,44 +178,6 @@ impl WeatherState {
 }
 
 #[derive(Debug, Clone)]
-pub struct BluetoothState {
-    pub enabled: bool,
-    pub connected: bool,
-    pub device_name: String,
-    pub battery_pct: i32, // -1 if unknown, 0..=100 real connected device battery
-    pub signal_bars: i32, // -1 if unknown, 0..=4 real connected device signal
-}
-
-impl Default for BluetoothState {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            connected: false,
-            device_name: "Not Connected".to_string(),
-            battery_pct: -1,
-            signal_bars: -1,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct WifiState {
-    pub enabled: bool,
-    pub connected: bool,
-    pub level: i32, // -1 = off, 0 = on/disconnected, 1..=4 = connected signal strength
-}
-
-impl Default for WifiState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            connected: false,
-            level: -1,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct GpsState {
     pub speed_kmh: f32,
     pub bearing_deg: f32,
@@ -271,6 +220,7 @@ pub mod settings_id {
     pub const BG_EMERALD: i32 = 104;
     pub const BG_GALLERY: i32 = 106;
     pub const SWATCH_BASE: i32 = 120; // 120..125
+    pub const CARD_CLEAR_BASE: i32 = 130; // 130..135, see CARD_CLEAR_LEVELS
 
     pub const PICK_DSP_APP: i32 = 201;
     pub const PICK_MAP_APP: i32 = 203;
@@ -278,6 +228,7 @@ pub mod settings_id {
     pub const SKIN: i32 = 205;
     pub const WIFI_SETTINGS: i32 = 206;
     pub const VOLUME_LOCK: i32 = 207;
+    pub const SLIDESHOW: i32 = 208;
 
     pub const EDIT_HOME_GRID: i32 = 300;
     pub const REFRESH_WEATHER: i32 = 301;
@@ -287,7 +238,13 @@ pub mod settings_id {
     pub const MEDIA_ACCESS: i32 = 305;
     pub const SYSTEM_SETTINGS: i32 = 306;
     pub const RESET_GRIDS: i32 = 307;
+
+    pub const TAB_LOOK: i32 = 310;
+    pub const TAB_SYSTEM: i32 = 311;
 }
+
+/// Choices for how see-through the cards are, in percent.
+pub const CARD_CLEAR_LEVELS: [i32; 6] = [0, 15, 30, 45, 60, MAX_CARD_CLEAR];
 
 pub struct LauncherEngine {
     pub config_dir: String,
@@ -300,6 +257,8 @@ pub struct LauncherEngine {
     pub dock_pager: PagerPhysics,
     pub overlay_scroll: ListScroller,
     pub overlay: Overlay,
+    /// Settings page: 0 = looks, 1 = apps and system.
+    pub settings_tab: i32,
     pub edit_mode: bool,
     pub screen_off: bool,
     swallow_wake_gesture: bool,
@@ -307,15 +266,14 @@ pub struct LauncherEngine {
     pub installed_apps: Vec<InstalledApp>,
     pub media: MediaState,
     pub weather: WeatherState,
-    pub bluetooth: BluetoothState,
-    pub wifi: WifiState,
+    /// -1 = off, 0 = on but not connected, 1..=4 = signal strength
+    pub wifi_level: i32,
     pub gps: GpsState,
 
     pub volume_pct: i32,
     pub volume_osd_timer: f32,
     pub toast_msg: String,
     pub toast_timer: f32,
-
 
     // Touch gesture tracking
     drag_mode: DragMode,
@@ -343,14 +301,14 @@ impl LauncherEngine {
             dock_pager: PagerPhysics::default(),
             overlay_scroll: ListScroller::default(),
             overlay: Overlay::None,
+            settings_tab: 0,
             edit_mode: false,
             screen_off: false,
             swallow_wake_gesture: false,
             installed_apps: Vec::new(),
             media: MediaState::default(),
             weather: WeatherState::default(),
-            bluetooth: BluetoothState::default(),
-            wifi: WifiState::default(),
+            wifi_level: -1,
             gps: GpsState::default(),
             volume_pct: 50,
             volume_osd_timer: 0.0,
@@ -408,11 +366,6 @@ impl LauncherEngine {
                 self.config.map_label = map.label.clone();
             }
         }
-        if self.config.phone_package.is_empty() {
-            if let Some(ph) = detect_best_phone_app(&self.installed_apps) {
-                self.config.phone_package = ph.package_name.clone();
-            }
-        }
 
         // First launch, or a config saved with the old 7-slot dock: install the default dock
         if !self.config.initialized || self.config.dock_version < DOCK_VERSION {
@@ -445,10 +398,7 @@ impl LauncherEngine {
     pub fn set_custom_bg_image(&mut self, path: String) {
         if !path.is_empty() {
             self.config.bg_image_path = path;
-            self.config.bg_mode = BgMode::CustomImage;
-            self.save_config();
-            self.push_action(action_kind::REBUILD_BG, String::new());
-            self.show_toast("เปลี่ยนภาพพื้นหลังแล้ว");
+            self.set_background(BgMode::CustomImage, "เปลี่ยนภาพพื้นหลังแล้ว");
         }
     }
 
@@ -625,7 +575,6 @@ impl LauncherEngine {
                     self.update_media_seek_from_x(x);
                     return;
                 }
-
             }
             1 => {
                 // MOVE
@@ -642,6 +591,13 @@ impl LauncherEngine {
                                 self.drag_mode = DragMode::VerticalOverlay;
                                 self.pressed_sidebar = -1;
                                 self.overlay_scroll.drag(dy, dt);
+                            } else if self.overlay == Overlay::Settings
+                                && total_dx.abs() > slop * 2.0
+                                && self.layout.modal_content.contains(self.down_x, self.down_y)
+                            {
+                                // One page per swipe
+                                self.drag_mode = DragMode::None;
+                                self.show_settings_tab(if total_dx < 0.0 { 1 } else { 0 });
                             }
                         } else if !self.layout.sidebar.contains(self.down_x, self.down_y) {
                             if total_dx.abs() > slop && total_dx.abs() > total_dy.abs() * 1.15 {
@@ -867,6 +823,7 @@ impl LauncherEngine {
     fn launch_dock_slot(&mut self, pkg: &str, label: &str, target: PickerTarget) {
         match pkg {
             INTERNAL_SETTINGS_PKG => {
+                self.settings_tab = 0;
                 self.open_overlay(Overlay::Settings);
             }
             INTERNAL_MAP_PKG => {
@@ -1035,101 +992,68 @@ impl LauncherEngine {
             .clamp(0.0, self.overlay_scroll.max_scroll);
     }
 
-    /// Compute touch rectangles for all Settings controls (in unscrolled modal_content coordinates).
-    /// 100% proportional across all car screen sizes (600p to 2K/Ultrawide) with zero raw-pixel clamps.
-    /// Returns (items, total_content_height).
+    /// Touch rectangles for the controls of the settings page being shown, in unscrolled
+    /// modal_content coordinates and proportional to it. Returns (items, total_content_height).
     pub fn compute_settings_layout(&self) -> (Vec<SettingsHitItem>, f32) {
+        fn add_row(items: &mut Vec<SettingsHitItem>, c: Rect, gap: f32, y: f32, h: f32, ids: &[i32]) {
+            let n = ids.len() as f32;
+            let w = (c.w - gap * (n - 1.0)) / n;
+            for (col, &id) in ids.iter().enumerate() {
+                items.push(SettingsHitItem { id, rect: Rect::new(c.x + col as f32 * (w + gap), y, w, h) });
+            }
+        }
+        use settings_id as s;
         let c = self.layout.modal_content;
         let h = c.h.max(320.0);
         let gap_x = (c.w * 0.011).max(8.0);
         let gap_y = (h * 0.020).max(6.0);
-        let sec_hdr_h = (h * 0.060).max(20.0);
-        let sec_gap = (h * 0.032).max(10.0);
+        let header_h = (h * 0.060).max(20.0);
+        let section_gap = (h * 0.032).max(10.0) + header_h;
 
         let mut items = Vec::with_capacity(24);
-        let mut y = c.y + sec_hdr_h;
+        let tab_h = h * 0.105;
+        add_row(&mut items, c, gap_x, c.y, tab_h, &[s::TAB_LOOK, s::TAB_SYSTEM]);
+        let mut y = c.y + tab_h + gap_y + header_h;
 
-        // Section 1: 6 Background Theme Preview Cards (18.2% height)
-        let card_w = (c.w - gap_x * 5.0) / 6.0;
-        let card_h = h * 0.182;
-        let bg_ids = [
-            settings_id::BG_BLACK,
-            settings_id::BG_MIDNIGHT,
-            settings_id::BG_CARBON,
-            settings_id::BG_CRIMSON,
-            settings_id::BG_EMERALD,
-            settings_id::BG_GALLERY,
-        ];
-        for (i, &id) in bg_ids.iter().enumerate() {
-            items.push(SettingsHitItem {
-                id,
-                rect: Rect::new(c.x + i as f32 * (card_w + gap_x), y, card_w, card_h),
-            });
-        }
-        y += card_h + gap_y;
-
-        // Solid Color Tint Chips row (8.8% height)
-        let sw_h = h * 0.088;
-        let sw_w = (c.w - gap_x * 5.0) / 6.0;
-        for i in 0..6 {
-            items.push(SettingsHitItem {
-                id: settings_id::SWATCH_BASE + i as i32,
-                rect: Rect::new(c.x + i as f32 * (sw_w + gap_x), y, sw_w, sw_h),
-            });
-        }
-        y += sw_h + sec_gap + sec_hdr_h;
-
-        // Section 2: skin and driver side, then the apps behind the main buttons and Wi-Fi
-        let row_h = h * 0.098;
-        let rows: [&[i32]; 2] = [
-            &[settings_id::SKIN, settings_id::DRIVER_SIDE],
-            &[settings_id::PICK_MAP_APP, settings_id::PICK_DSP_APP, settings_id::VOLUME_LOCK, settings_id::WIFI_SETTINGS],
-        ];
-        for (row, ids) in rows.iter().enumerate() {
-            let n = ids.len() as f32;
-            let item_w = (c.w - gap_x * (n - 1.0)) / n;
-            for (col, &id) in ids.iter().enumerate() {
-                items.push(SettingsHitItem {
-                    id,
-                    rect: Rect::new(
-                        c.x + col as f32 * (item_w + gap_x),
-                        y + row as f32 * (row_h + gap_y),
-                        item_w,
-                        row_h,
-                    ),
-                });
+        if self.settings_tab == 0 {
+            let row_h = h * 0.105;
+            add_row(&mut items, c, gap_x, y, row_h, &[s::SKIN, s::DRIVER_SIDE]);
+            y += row_h + section_gap;
+            let tile_h = h * 0.19;
+            let backgrounds =
+                [s::BG_BLACK, s::BG_MIDNIGHT, s::BG_CARBON, s::BG_CRIMSON, s::BG_EMERALD, s::BG_GALLERY];
+            add_row(&mut items, c, gap_x, y, tile_h, &backgrounds);
+            y += tile_h + section_gap;
+            let swatches: [i32; 6] = std::array::from_fn(|i| s::SWATCH_BASE + i as i32);
+            add_row(&mut items, c, gap_x, y, row_h, &swatches);
+            y += row_h + gap_y;
+            if self.config.wallpaper_skin {
+                y += section_gap - gap_y;
+                // The glass skin's cards are always see-through
+                let levels: [i32; CARD_CLEAR_LEVELS.len()] = std::array::from_fn(|i| s::CARD_CLEAR_BASE + i as i32);
+                add_row(&mut items, c, gap_x, y, row_h, &levels);
+                y += row_h + gap_y;
+            }
+        } else {
+            let row_h = h * 0.140;
+            let rows: [(&[i32], f32); 4] = [
+                (&[s::PICK_MAP_APP, s::PICK_DSP_APP], gap_y),
+                (&[s::VOLUME_LOCK, s::WIFI_SETTINGS, s::SLIDESHOW], section_gap),
+                (&[s::EDIT_HOME_GRID, s::RESET_GRIDS, s::TOGGLE_24H, s::TOGGLE_CELSIUS], section_gap),
+                (&[s::REFRESH_WEATHER, s::SET_DEFAULT_LAUNCHER, s::MEDIA_ACCESS, s::SYSTEM_SETTINGS], gap_y),
+            ];
+            for (ids, below) in rows {
+                add_row(&mut items, c, gap_x, y, row_h, ids);
+                y += row_h + below;
             }
         }
-        y += 2.0 * row_h + gap_y + sec_gap + sec_hdr_h;
-
-        // Section 3: 4x2 grid of Display, Dock & System controls
-        let sys_ids = [
-            settings_id::EDIT_HOME_GRID,
-            settings_id::REFRESH_WEATHER,
-            settings_id::TOGGLE_24H,
-            settings_id::TOGGLE_CELSIUS,
-            settings_id::SET_DEFAULT_LAUNCHER,
-            settings_id::MEDIA_ACCESS,
-            settings_id::SYSTEM_SETTINGS,
-            settings_id::RESET_GRIDS,
-        ];
-        let q_w = (c.w - gap_x * 3.0) / 4.0;
-        for (idx, &id) in sys_ids.iter().enumerate() {
-            let col = idx % 4;
-            let row = idx / 4;
-            items.push(SettingsHitItem {
-                id,
-                rect: Rect::new(
-                    c.x + col as f32 * (q_w + gap_x),
-                    y + row as f32 * (row_h + gap_y),
-                    q_w,
-                    row_h,
-                ),
-            });
-        }
-        y += 2.0 * row_h + gap_y;
-
         (items, y - c.y)
+    }
+
+    fn show_settings_tab(&mut self, tab: i32) {
+        self.settings_tab = tab;
+        self.overlay_scroll.reset();
+        self.update_overlay_max_scroll();
     }
 
     fn hit_app_grid_item(&self, x: f32, y: f32) -> Option<usize> {
@@ -1246,38 +1170,20 @@ impl LauncherEngine {
         }
     }
 
+    fn set_background(&mut self, mode: BgMode, toast: &str) {
+        self.config.bg_mode = mode;
+        self.save_config();
+        self.push_action(action_kind::REBUILD_BG, String::new());
+        self.show_toast(toast);
+    }
+
     fn handle_settings_item(&mut self, id: i32) {
         match id {
-            settings_id::BG_BLACK => {
-                self.config.bg_mode = BgMode::PureBlack;
-                self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("พื้นหลัง: ดำสนิท");
-            }
-            settings_id::BG_MIDNIGHT => {
-                self.config.bg_mode = BgMode::MidnightBlue;
-                self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("พื้นหลัง: น้ำเงินเข้ม");
-            }
-            settings_id::BG_CARBON => {
-                self.config.bg_mode = BgMode::CarbonFiber;
-                self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("พื้นหลัง: คาร์บอน");
-            }
-            settings_id::BG_CRIMSON => {
-                self.config.bg_mode = BgMode::CrimsonSport;
-                self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("พื้นหลัง: แดงสปอร์ต");
-            }
-            settings_id::BG_EMERALD => {
-                self.config.bg_mode = BgMode::EmeraldNight;
-                self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("พื้นหลัง: เขียวมรกต");
-            }
+            settings_id::BG_BLACK => self.set_background(BgMode::PureBlack, "พื้นหลัง: ดำสนิท"),
+            settings_id::BG_MIDNIGHT => self.set_background(BgMode::MidnightBlue, "พื้นหลัง: น้ำเงินเข้ม"),
+            settings_id::BG_CARBON => self.set_background(BgMode::CarbonFiber, "พื้นหลัง: คาร์บอน"),
+            settings_id::BG_CRIMSON => self.set_background(BgMode::CrimsonSport, "พื้นหลัง: แดงสปอร์ต"),
+            settings_id::BG_EMERALD => self.set_background(BgMode::EmeraldNight, "พื้นหลัง: เขียวมรกต"),
             settings_id::BG_GALLERY => {
                 self.push_action(action_kind::PICK_GALLERY_IMAGE, String::new());
             }
@@ -1292,14 +1198,14 @@ impl LauncherEngine {
                     return;
                 }
                 self.config.bg_solid_color = color;
-                self.config.bg_mode = if color == 0xFF000000 {
-                    BgMode::PureBlack
-                } else {
-                    BgMode::SolidColor
-                };
+                let mode = if color == 0xFF000000 { BgMode::PureBlack } else { BgMode::SolidColor };
+                self.set_background(mode, "เปลี่ยนสีพื้นหลังแล้ว");
+            }
+            settings_id::TAB_LOOK => self.show_settings_tab(0),
+            settings_id::TAB_SYSTEM => self.show_settings_tab(1),
+            id if (settings_id::CARD_CLEAR_BASE..settings_id::CARD_CLEAR_BASE + CARD_CLEAR_LEVELS.len() as i32).contains(&id) => {
+                self.config.card_clear = CARD_CLEAR_LEVELS[(id - settings_id::CARD_CLEAR_BASE) as usize];
                 self.save_config();
-                self.push_action(action_kind::REBUILD_BG, String::new());
-                self.show_toast("เปลี่ยนสีพื้นหลังแล้ว");
             }
             settings_id::DRIVER_SIDE => {
                 self.config.driver_right = !self.config.driver_right;
@@ -1317,6 +1223,7 @@ impl LauncherEngine {
                 self.relayout();
                 self.push_action(action_kind::REBUILD_BG, String::new());
                 self.ensure_picture();
+                self.update_overlay_max_scroll(); // the skins do not have the same rows
                 self.show_toast(if self.config.wallpaper_skin {
                     "ใช้หน้าตาแบบรูปพื้นหลังแล้ว"
                 } else {
@@ -1327,6 +1234,7 @@ impl LauncherEngine {
                 // The level lives on the Java side; it shows its own toast
                 self.push_action(action_kind::EDIT_VOLUME_LOCK, String::new());
             }
+            settings_id::SLIDESHOW => self.push_action(action_kind::EDIT_SLIDESHOW, String::new()),
             settings_id::WIFI_SETTINGS => {
                 self.overlay = Overlay::None;
                 self.push_action(action_kind::OPEN_WIFI, String::new());
@@ -1376,51 +1284,11 @@ impl LauncherEngine {
         }
     }
 
-    pub fn update_bluetooth(
-        &mut self,
-        enabled: bool,
-        connected: bool,
-        device_name: String,
-        battery_pct: i32,
-        signal_bars: i32,
-    ) {
-        self.bluetooth.enabled = enabled;
-        self.bluetooth.connected = enabled && connected;
-        self.bluetooth.device_name = if device_name.is_empty() {
-            if self.bluetooth.enabled {
-                "Not Connected".to_string()
-            } else {
-                "Bluetooth Off".to_string()
-            }
-        } else {
-            device_name
-        };
-        if self.bluetooth.connected {
-            self.bluetooth.battery_pct = if battery_pct < 0 {
-                -1
-            } else {
-                battery_pct.clamp(0, 100)
-            };
-            self.bluetooth.signal_bars = if signal_bars < 0 {
-                -1
-            } else {
-                signal_bars.clamp(0, 4)
-            };
-        } else {
-            self.bluetooth.battery_pct = -1;
-            self.bluetooth.signal_bars = -1;
-        }
-    }
-
     pub fn update_wifi(&mut self, enabled: bool, connected: bool, level: i32) {
-        self.wifi.enabled = enabled;
-        self.wifi.connected = enabled && connected;
-        self.wifi.level = if !enabled {
-            -1
-        } else if !self.wifi.connected {
-            0
-        } else {
-            level.clamp(1, 4)
+        self.wifi_level = match (enabled, connected) {
+            (false, _) => -1,
+            (true, false) => 0,
+            (true, true) => level.clamp(1, 4),
         };
     }
 
@@ -1432,28 +1300,20 @@ impl LauncherEngine {
         is_day: bool,
         wind_kmh: i32,
         gust_kmh: i32,
-        humidity_pct: i32,
         location: String,
         has_data: bool,
     ) {
         self.weather.temp_c = temp_c.clamp(-60, 65);
-        self.weather.feels_like_c = feels_like_c.clamp(-70, 75);
         self.weather.wmo_code = wmo_code.clamp(0, 99);
         self.weather.is_day = is_day;
         self.weather.wind_kmh = wind_kmh.clamp(0, 250);
-        self.weather.gust_kmh = gust_kmh.clamp(0, 300);
-        self.weather.humidity_pct = if humidity_pct < 0 {
-            -1
-        } else {
-            humidity_pct.clamp(0, 100)
-        };
         self.weather.condition_code = WeatherState::classify_condition(
             self.weather.temp_c,
-            self.weather.feels_like_c,
+            feels_like_c,
             self.weather.wmo_code,
             self.weather.is_day,
             self.weather.wind_kmh,
-            self.weather.gust_kmh,
+            gust_kmh,
         );
         if !location.is_empty() {
             self.weather.location = location;
@@ -1466,22 +1326,6 @@ impl LauncherEngine {
             self.weather.temp_c
         } else {
             ((self.weather.temp_c as f32 * 9.0 / 5.0) + 32.0).round() as i32
-        }
-    }
-
-    pub fn display_feels_like(&self) -> i32 {
-        if self.config.use_celsius {
-            self.weather.feels_like_c
-        } else {
-            ((self.weather.feels_like_c as f32 * 9.0 / 5.0) + 32.0).round() as i32
-        }
-    }
-
-    pub fn temp_unit(&self) -> &'static str {
-        if self.config.use_celsius {
-            "°C"
-        } else {
-            "°F"
         }
     }
 }

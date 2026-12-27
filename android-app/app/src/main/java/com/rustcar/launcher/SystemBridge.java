@@ -2,14 +2,9 @@ package com.rustcar.launcher;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHeadset;
-import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
-import android.text.TextUtils;
 import android.util.Log;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -55,24 +50,19 @@ import android.view.KeyEvent;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -399,6 +389,7 @@ public final class SystemBridge {
             mainHandler.postDelayed(mediaProgressTicker, 1000L);
         }
     }
+
     private long localPlayingMs = 0L;
 
     /** The phone's track is shown unless an app on this unit is playing, or played more recently. */
@@ -564,127 +555,6 @@ public final class SystemBridge {
         @Override public void onProviderDisabled(String provider) {}
     };
 
-    // Real Bluetooth Connected Device Telemetry (Battery % + HFP Cellular / BLE RSSI Signal)
-    private static final String ACTION_BT_BATTERY_CHANGED = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED";
-    private static final String EXTRA_BT_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL";
-    private static final String ACTION_HFP_CLIENT_AG_EVENT = "android.bluetooth.headsetclient.profile.action.AG_EVENT";
-    private static final String ACTION_HFP_CLIENT_CONN_CHANGED = "android.bluetooth.headsetclient.profile.action.CONNECTION_STATE_CHANGED";
-    private static final String EXTRA_HFP_CLIENT_BATTERY = "android.bluetooth.headsetclient.extra.BATTERY_LEVEL";
-    private static final String EXTRA_HFP_CLIENT_SIGNAL = "android.bluetooth.headsetclient.extra.NETWORK_SIGNAL_STRENGTH";
-    private static final String EXTRA_HFP_CLIENT_NET_STATUS = "android.bluetooth.headsetclient.extra.NETWORK_STATUS";
-
-    private final ConcurrentHashMap<String, Integer> btBatteryByAddr = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Integer> btHfpSignalByAddr = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Integer> btRssiSignalByAddr = new ConcurrentHashMap<>();
-    private volatile boolean btTelemetryReceiverRegistered = false;
-    private volatile BluetoothProfile btHeadsetProxy;
-    private volatile BluetoothProfile btA2dpProxy;
-
-    private final BluetoothProfile.ServiceListener btProfileListener = new BluetoothProfile.ServiceListener() {
-        @Override
-        public void onServiceConnected(int profile, BluetoothProfile proxy) {
-            if (profile == BluetoothProfile.HEADSET) {
-                btHeadsetProxy = proxy;
-            } else if (profile == BluetoothProfile.A2DP) {
-                btA2dpProxy = proxy;
-            }
-            if (bgExec.isShutdown()) { // connected after destroy(): do not leak the proxy
-                closeBluetoothProfiles();
-                return;
-            }
-            refreshBluetoothAsync();
-        }
-
-        @Override
-        public void onServiceDisconnected(int profile) {
-            if (profile == BluetoothProfile.HEADSET) {
-                btHeadsetProxy = null;
-            } else if (profile == BluetoothProfile.A2DP) {
-                btA2dpProxy = null;
-            }
-        }
-    };
-
-    private final Runnable btRecheckRunnable = this::refreshBluetoothAsync;
-
-    /** The connected flag can lag behind the connect/disconnect broadcast, so read it once more. */
-    private void recheckBluetoothSoon() {
-        mainHandler.removeCallbacks(btRecheckRunnable);
-        mainHandler.postDelayed(btRecheckRunnable, 1500L);
-    }
-
-    private final BroadcastReceiver btTelemetryReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (intent == null || intent.getAction() == null) return;
-            String act = intent.getAction();
-            BluetoothDevice dev = null;
-            try {
-                dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
-            } catch (Throwable ignored) {}
-            String addr = (dev != null && dev.getAddress() != null) ? dev.getAddress() : "";
-
-            if (ACTION_BT_BATTERY_CHANGED.equals(act)) {
-                int lvl = intent.getIntExtra(EXTRA_BT_BATTERY_LEVEL, -1);
-                if (!addr.isEmpty()) {
-                    if (lvl >= 0 && lvl <= 100) btBatteryByAddr.put(addr, lvl);
-                    else btBatteryByAddr.remove(addr);
-                }
-                refreshBluetoothAsync();
-            } else if (BluetoothHeadset.ACTION_VENDOR_SPECIFIC_HEADSET_EVENT.equals(act)) {
-                int parsedBat = parseVendorHeadsetBattery(intent);
-                if (parsedBat >= 0 && !addr.isEmpty()) {
-                    btBatteryByAddr.put(addr, parsedBat);
-                    refreshBluetoothAsync();
-                }
-            } else if (ACTION_HFP_CLIENT_AG_EVENT.equals(act)) {
-                boolean updated = false;
-                if (intent.hasExtra(EXTRA_HFP_CLIENT_BATTERY)) {
-                    int bLvl = intent.getIntExtra(EXTRA_HFP_CLIENT_BATTERY, -1);
-                    if (bLvl >= 0 && bLvl <= 5 && !addr.isEmpty()) {
-                        btBatteryByAddr.put(addr, bLvl * 20);
-                        updated = true;
-                    }
-                }
-                if (intent.hasExtra(EXTRA_HFP_CLIENT_NET_STATUS)) {
-                    int netSt = intent.getIntExtra(EXTRA_HFP_CLIENT_NET_STATUS, -1);
-                    if (netSt == 0 && !addr.isEmpty()) {
-                        btHfpSignalByAddr.put(addr, 0);
-                        updated = true;
-                    }
-                }
-                if (intent.hasExtra(EXTRA_HFP_CLIENT_SIGNAL)) {
-                    int sLvl = intent.getIntExtra(EXTRA_HFP_CLIENT_SIGNAL, -1);
-                    if (sLvl >= 0 && !addr.isEmpty()) {
-                        btHfpSignalByAddr.put(addr, mapHfpSignalToBars(sLvl));
-                        updated = true;
-                    }
-                }
-                if (updated) {
-                    refreshBluetoothAsync();
-                }
-            } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(act)) {
-                if (!addr.isEmpty()) {
-                    btBatteryByAddr.remove(addr);
-                    btHfpSignalByAddr.remove(addr);
-                    btRssiSignalByAddr.remove(addr);
-                }
-                refreshBluetoothAsync();
-                recheckBluetoothSoon();
-            } else if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(act)
-                    || ACTION_HFP_CLIENT_CONN_CHANGED.equals(act)) {
-                if (intent.hasExtra(BluetoothDevice.EXTRA_RSSI) && !addr.isEmpty()) {
-                    short rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE);
-                    if (rssi > Short.MIN_VALUE && rssi < 0) {
-                        btRssiSignalByAddr.put(addr, mapRssiToBars(rssi));
-                    }
-                }
-                refreshBluetoothAsync();
-                recheckBluetoothSoon();
-            }
-        }
-    };
-
     // Real head-unit Wi-Fi signal tracker (Android 7.1 API 25 -> Android 16 API 36)
     private final WifiManager wifiManager;
     private final ConnectivityManager connectivityManager;
@@ -780,18 +650,14 @@ public final class SystemBridge {
         loadInstalledAppsAsync();
         registerPowerAndAccReceiver();
         registerMediaBroadcastReceiver();
-        registerBluetoothTelemetryReceiver();
         registerWifiTrackers();
-        initBluetoothProfiles();
         ensureSessionsListenerRegistered();
         refreshMediaController();
-        refreshBluetoothAsync();
         refreshWifiAsync();
         restorePosition();
         startLocationUpdates();
         restoreLastWeather();
         startWeatherSync(true);
-        syncVolumeToRust(false);
         readVolumeLevel();
         // Knob, steering wheel and other apps change the volume too; every change lands in this table
         appCtx.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
@@ -806,7 +672,6 @@ public final class SystemBridge {
         mainHandler.postDelayed(appReload, 700L);
         ensureSessionsListenerRegistered();
         refreshMediaController();
-        refreshBluetoothAsync();
         refreshWifiAsync();
         if (isDeviceScreenInteractive()) {
             weatherSyncAllowed = true;
@@ -837,7 +702,6 @@ public final class SystemBridge {
             scheduleNextWeatherSync();
             refreshWeatherAsync(false);
             pushCurrentMediaState();
-            refreshBluetoothAsync();
             refreshWifiAsync();
         }
     }
@@ -860,9 +724,7 @@ public final class SystemBridge {
             phoneMusic.close();
             phoneMusic = null;
         }
-        unregisterBluetoothTelemetryReceiver();
         unregisterWifiTrackers();
-        closeBluetoothProfiles();
         unregisterSessionsListener();
         detachAllMediaControllers();
         bgExec.shutdownNow();
@@ -1058,7 +920,7 @@ public final class SystemBridge {
     }
 
     // -------------------------------------------------------------------------
-    // App / DSP / Map / Phone Launching
+    // Opening apps and settings
     // -------------------------------------------------------------------------
 
     public boolean launchPackage(String pkg) {
@@ -1066,152 +928,59 @@ public final class SystemBridge {
         try {
             PackageManager pm = appCtx.getPackageManager();
             Intent i = launchIntentFor(pm, pkg);
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                appCtx.startActivity(i);
-                return true;
-            }
+            return i != null && startActivity(i);
         } catch (Throwable ignored) {}
         return false;
     }
 
-    /**
-     * Launches the Android Head Unit's native DSP / Equalizer app!
-     * Tries: (1) Configured/auto-detected package launcher intent,
-     *        (2) Configured package via DISPLAY_AUDIO_EFFECT_CONTROL_PANEL,
-     *        (3) Generic Android DISPLAY_AUDIO_EFFECT_CONTROL_PANEL,
-     *        (4) Android Sound Settings fallback.
-     */
-    public boolean launchDspApp(String dspPkg) {
-        if (dspPkg != null && !dspPkg.isEmpty()) {
-            if (launchPackage(dspPkg)) {
-                return true;
-            }
-            try {
-                Intent eq = new Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL);
-                eq.setPackage(dspPkg);
-                eq.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appCtx.getPackageName());
-                eq.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0);
-                eq.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC);
-                eq.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                appCtx.startActivity(eq);
-                return true;
-            } catch (Throwable ignored) {}
-        }
-
-        // Generic Android DSP/EQ Control Panel intent (opens MusicFX / SoundAlive / Dolby / OEM EQ)
-        try {
-            Intent eq = new Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL);
-            eq.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appCtx.getPackageName());
-            eq.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0);
-            eq.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC);
-            eq.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(eq);
-            return true;
-        } catch (Throwable ignored) {}
-
-        try {
-            Intent sound = new Intent(Settings.ACTION_SOUND_SETTINGS);
-            sound.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(sound);
-            return true;
-        } catch (Throwable ignored) {}
-        return false;
+    /** Opens the chosen sound app, else any equalizer Android knows, else its sound settings. */
+    public void launchDspApp(String dspPkg) {
+        if (launchPackage(dspPkg)) return;
+        if (dspPkg != null && !dspPkg.isEmpty() && startActivity(equalizerIntent().setPackage(dspPkg))) return;
+        if (startActivity(equalizerIntent())) return;
+        startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS));
     }
 
-    public boolean launchMapApp(String mapPkg) {
-        if (mapPkg != null && !mapPkg.isEmpty() && launchPackage(mapPkg)) {
-            return true;
-        }
-        try {
-            Intent geo = new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="));
-            geo.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(geo);
-            return true;
-        } catch (Throwable ignored) {}
-        return false;
+    private Intent equalizerIntent() {
+        return new Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+                .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, appCtx.getPackageName())
+                .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, 0)
+                .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC);
     }
 
-    public void launchPhone(String phonePkg) {
-        if (phonePkg != null && !phonePkg.isEmpty() && launchPackage(phonePkg)) {
-            return;
-        }
-        try {
-            Intent i = new Intent(Intent.ACTION_DIAL);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {}
-    }
-
-    public void openBluetoothSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {}
+    public void launchMapApp(String mapPkg) {
+        if (launchPackage(mapPkg)) return;
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")));
     }
 
     public void openWifiSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_WIFI_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {
-            openSystemSettings();
-        }
+        openSettings(Settings.ACTION_WIFI_SETTINGS);
     }
 
     public void openHomeSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_HOME_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {
-            openSystemSettings();
-        }
+        openSettings(Settings.ACTION_HOME_SETTINGS);
     }
 
     public void openNotificationAccessSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {
-            openSystemSettings();
-        }
+        openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
     }
 
     public void openSystemSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {}
+        openSettings(Settings.ACTION_SETTINGS);
     }
 
-    public void openAccessibilitySettings() {
+    /** Opens an Android settings page, or the main settings where the unit lacks that page. */
+    private void openSettings(String page) {
+        if (!startActivity(new Intent(page))) startActivity(new Intent(Settings.ACTION_SETTINGS));
+    }
+
+    private boolean startActivity(Intent intent) {
         try {
-            Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
+            appCtx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            return true;
         } catch (Throwable ignored) {
-            openSystemSettings();
+            return false;
         }
-    }
-
-    public void openRecentApps() {
-        if (CarAccessibilityService.openRecents()) {
-            return;
-        }
-        mainHandler.post(() -> {
-            try {
-                Toast.makeText(
-                        appCtx,
-                        "เปิด 'DriveOS Recent Apps' ในหน้าการช่วยเหลือพิเศษก่อน",
-                        Toast.LENGTH_LONG).show();
-            } catch (Throwable ignored) {}
-        });
-        openAccessibilitySettings();
     }
 
     // -------------------------------------------------------------------------
@@ -1219,6 +988,7 @@ public final class SystemBridge {
     // -------------------------------------------------------------------------
 
     private int volumeLevel = -1;
+    private boolean muted;
     private final VolumeLock volumeLock;
     private final android.database.ContentObserver volumeObserver = new android.database.ContentObserver(mainHandler) {
         @Override
@@ -1232,18 +1002,29 @@ public final class SystemBridge {
         return volumeLevel;
     }
 
+    public boolean isMuted() {
+        return muted;
+    }
+
     private void readVolumeLevel() {
         int level = -1;
+        boolean mute = false;
         try {
             ContentResolver cr = appCtx.getContentResolver();
             if (Settings.System.getInt(cr, "mcu_max_volume", 0) > 0) {
                 level = Settings.System.getInt(cr, "mcu_system_volume", -1);
+                mute = Settings.System.getInt(cr, "mcu_mute_state", 0) == 1;
+            } else if (audioManager != null) {
+                mute = audioManager.isStreamMute(AudioManager.STREAM_MUSIC);
             }
             if (level < 0 && audioManager != null) level = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
         } catch (Throwable ignored) {}
-        if (level == volumeLevel) return;
-        volumeLevel = level;
-        volumeLock.onLevelChanged(level);
+        if (level == volumeLevel && mute == muted) return;
+        muted = mute;
+        if (level != volumeLevel) {
+            volumeLevel = level;
+            volumeLock.onLevelChanged(level);
+        }
         listener.onSystemStateUpdated();
     }
 
@@ -1322,22 +1103,17 @@ public final class SystemBridge {
                     AudioManager.STREAM_MUSIC,
                     up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
                     0);
-            syncVolumeToRust(true);
+            showVolumeBar();
             readVolumeLevel();
         } catch (Throwable ignored) {}
     }
 
-    private void syncVolumeToRust(boolean notify) {
-        if (audioManager == null) return;
-        try {
-            int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
-            int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
-            int pct = Math.round((cur * 100f) / max);
-            if (notify) {
-                NativeBridge.nativeUpdateVolume(pct);
-                listener.onSystemStateUpdated();
-            }
-        } catch (Throwable ignored) {}
+    /** Our own volume bar, for units that do not show one. */
+    private void showVolumeBar() {
+        int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        NativeBridge.nativeUpdateVolume(Math.round((cur * 100f) / max));
+        listener.onSystemStateUpdated();
     }
 
     // -------------------------------------------------------------------------
@@ -1985,239 +1761,7 @@ public final class SystemBridge {
             String activePkg = safeStr(activeMediaController.getPackageName());
             if (!activePkg.isEmpty() && launchPackage(activePkg)) return;
         }
-        try {
-            Intent i = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            appCtx.startActivity(i);
-        } catch (Throwable ignored) {}
-    }
-
-    // -------------------------------------------------------------------------
-    // Bluetooth Connected Device Telemetry & Recent Call (Android 7.1 – 16 safe)
-    // -------------------------------------------------------------------------
-
-    private boolean hasBluetoothConnectPermission() {
-        return Build.VERSION.SDK_INT < 31
-                || appCtx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private void registerBluetoothTelemetryReceiver() {
-        if (btTelemetryReceiverRegistered) return;
-        try {
-            IntentFilter f = new IntentFilter();
-            f.addAction(ACTION_BT_BATTERY_CHANGED);
-            f.addAction(BluetoothHeadset.ACTION_VENDOR_SPECIFIC_HEADSET_EVENT);
-            f.addAction(ACTION_HFP_CLIENT_AG_EVENT);
-            f.addAction(ACTION_HFP_CLIENT_CONN_CHANGED);
-            f.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
-            f.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
-            if (Build.VERSION.SDK_INT >= 33) {
-                appCtx.registerReceiver(btTelemetryReceiver, f, Context.RECEIVER_EXPORTED);
-            } else {
-                appCtx.registerReceiver(btTelemetryReceiver, f);
-            }
-            btTelemetryReceiverRegistered = true;
-        } catch (Throwable ignored) {}
-    }
-
-    private void unregisterBluetoothTelemetryReceiver() {
-        if (!btTelemetryReceiverRegistered) return;
-        try {
-            appCtx.unregisterReceiver(btTelemetryReceiver);
-        } catch (Throwable ignored) {}
-        btTelemetryReceiverRegistered = false;
-    }
-
-    @SuppressLint("MissingPermission")
-    private void initBluetoothProfiles() {
-        if (!hasBluetoothConnectPermission()) return;
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null) return;
-            if (btHeadsetProxy == null) {
-                adapter.getProfileProxy(appCtx, btProfileListener, BluetoothProfile.HEADSET);
-            }
-            if (btA2dpProxy == null) {
-                adapter.getProfileProxy(appCtx, btProfileListener, BluetoothProfile.A2DP);
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private void closeBluetoothProfiles() {
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter != null) {
-                if (btHeadsetProxy != null) {
-                    adapter.closeProfileProxy(BluetoothProfile.HEADSET, btHeadsetProxy);
-                    btHeadsetProxy = null;
-                }
-                if (btA2dpProxy != null) {
-                    adapter.closeProfileProxy(BluetoothProfile.A2DP, btA2dpProxy);
-                    btA2dpProxy = null;
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static int parseVendorHeadsetBattery(Intent intent) {
-        try {
-            String cmd = safeStr(intent.getStringExtra(BluetoothHeadset.EXTRA_VENDOR_SPECIFIC_HEADSET_EVENT_CMD));
-            Object[] args = (Object[]) intent.getSerializableExtra(BluetoothHeadset.EXTRA_VENDOR_SPECIFIC_HEADSET_EVENT_ARGS);
-            if (args == null || args.length < 2) return -1;
-            if ("+IPHONEACCEV".equalsIgnoreCase(cmd)) {
-                // Format: [count, key1, val1, key2, val2, ...] where key=1 is battery level 0..9
-                for (int i = 1; i + 1 < args.length; i += 2) {
-                    int key = toIntArg(args[i], -1);
-                    int val = toIntArg(args[i + 1], -1);
-                    if (key == 1 && val >= 0 && val <= 9) {
-                        return (val + 1) * 10;
-                    }
-                }
-            } else if ("+BIEV".equalsIgnoreCase(cmd)) {
-                int id = toIntArg(args[0], -1);
-                int val = toIntArg(args[1], -1);
-                if (id == 2 && val >= 0 && val <= 100) {
-                    return val;
-                }
-            } else if ("+XEVENT".equalsIgnoreCase(cmd) && args.length >= 3) {
-                String tag = String.valueOf(args[0]);
-                if ("BATTERY".equalsIgnoreCase(tag)) {
-                    int level = toIntArg(args[1], -1);
-                    int max = toIntArg(args[2], 10);
-                    if (level >= 0 && max > 0) {
-                        return Math.max(0, Math.min(100, Math.round((level * 100f) / max)));
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return -1;
-    }
-
-    private static int toIntArg(Object o, int fallback) {
-        if (o instanceof Number) return ((Number) o).intValue();
-        try {
-            return Integer.parseInt(String.valueOf(o).trim());
-        } catch (Throwable ignored) {
-            return fallback;
-        }
-    }
-
-    private static int mapHfpSignalToBars(int level0to5) {
-        if (level0to5 <= 0) return 0;
-        if (level0to5 == 1) return 1;
-        if (level0to5 == 2) return 2;
-        if (level0to5 == 3) return 3;
-        return 4;
-    }
-
-    private static int mapRssiToBars(int rssiDbm) {
-        if (rssiDbm >= -60) return 4;
-        if (rssiDbm >= -72) return 3;
-        if (rssiDbm >= -84) return 2;
-        if (rssiDbm >= -96) return 1;
-        return 0;
-    }
-
-    @SuppressLint("MissingPermission")
-    public void refreshBluetoothAsync() {
-        bgExec.execute(() -> {
-            try {
-                if (!hasBluetoothConnectPermission()) {
-                    NativeBridge.nativeUpdateBluetooth(true, false, "", -1, -1);
-                    mainHandler.post(listener::onSystemStateUpdated);
-                    return;
-                }
-                initBluetoothProfiles();
-                BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-                if (adapter == null) {
-                    NativeBridge.nativeUpdateBluetooth(false, false, "", -1, -1);
-                    mainHandler.post(listener::onSystemStateUpdated);
-                    return;
-                }
-                boolean enabled = adapter.isEnabled();
-                boolean connected = false;
-                String devName = "";
-                BluetoothDevice connectedDev = null;
-
-                if (enabled) {
-                    // 1. Official SDK profile proxy connected devices (Headset preferred over A2DP)
-                    if (btHeadsetProxy != null) {
-                        try {
-                            List<BluetoothDevice> devs = btHeadsetProxy.getConnectedDevices();
-                            if (devs != null && !devs.isEmpty()) {
-                                connectedDev = devs.get(0);
-                                connected = true;
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                    if (connectedDev == null && btA2dpProxy != null) {
-                        try {
-                            List<BluetoothDevice> devs = btA2dpProxy.getConnectedDevices();
-                            if (devs != null && !devs.isEmpty()) {
-                                connectedDev = devs.get(0);
-                                connected = true;
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-
-                    // 2. Profile state + bonded devices fallback while proxies bind
-                    int hs = adapter.getProfileConnectionState(BluetoothProfile.HEADSET);
-                    int a2dp = adapter.getProfileConnectionState(BluetoothProfile.A2DP);
-                    if (hs == BluetoothProfile.STATE_CONNECTED || a2dp == BluetoothProfile.STATE_CONNECTED) {
-                        connected = true;
-                    }
-                    if (connectedDev == null) {
-                        Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-                        if (bonded != null) {
-                            for (BluetoothDevice d : bonded) {
-                                if (isDeviceConnected(d)) {
-                                    connectedDev = d;
-                                    connected = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if (connectedDev != null) {
-                        devName = safeStr(connectedDev.getName());
-                        if (devName.isEmpty()) devName = safeStr(connectedDev.getAddress());
-                    }
-                }
-
-                int batPct = -1;
-                int sigBars = -1;
-                if (enabled && connected && connectedDev != null) {
-                    String addr = safeStr(connectedDev.getAddress());
-                    Integer cachedBat = btBatteryByAddr.get(addr);
-                    if (cachedBat != null) {
-                        batPct = cachedBat;
-                    }
-                    Integer hfpSig = btHfpSignalByAddr.get(addr);
-                    Integer rssiSig = btRssiSignalByAddr.get(addr);
-                    if (hfpSig != null) {
-                        sigBars = hfpSig;
-                    } else if (rssiSig != null) {
-                        sigBars = rssiSig;
-                    }
-                }
-
-                NativeBridge.nativeUpdateBluetooth(
-                        enabled, connected, devName, batPct, sigBars);
-                mainHandler.post(listener::onSystemStateUpdated);
-            } catch (Throwable ignored) {}
-        });
-    }
-
-    private static boolean isDeviceConnected(BluetoothDevice device) {
-        try {
-            Method m = device.getClass().getMethod("isConnected");
-            Object res = m.invoke(device);
-            return res instanceof Boolean && (Boolean) res;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        startActivity(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MUSIC));
     }
 
     // -------------------------------------------------------------------------
@@ -2546,7 +2090,7 @@ public final class SystemBridge {
         if (!force && !weatherPolicy.isDue(SystemClock.elapsedRealtime())) {
             return;
         }
-        // Never queue more than one request: bgExec is shared with app loading, BT and Wi-Fi
+        // Never queue more than one request: bgExec is shared with app loading and Wi-Fi
         if (!weatherPolicy.tryBegin()) {
             return;
         }
@@ -2562,7 +2106,7 @@ public final class SystemBridge {
                 }
                 String urlStr = String.format(
                         Locale.US,
-                        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,wind_gusts_10m,relative_humidity_2m&timezone=auto",
+                        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,wind_gusts_10m&timezone=auto",
                         lat, lon);
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
                 activeWeatherConn = conn;
@@ -2591,11 +2135,10 @@ public final class SystemBridge {
                     boolean isDay = extractJsonNumber(sub, "\"is_day\":", defaultIsDay) >= 0.5;
                     int windKmh = (int) Math.round(extractJsonNumber(sub, "\"wind_speed_10m\":", 0.0));
                     int gustKmh = (int) Math.round(extractJsonNumber(sub, "\"wind_gusts_10m\":", windKmh));
-                    int humidity = (int) Math.round(extractJsonNumber(sub, "\"relative_humidity_2m\":", -1.0));
 
                     String city = resolveCityName(lat, lon);
                     saveLastWeather((int) Math.round(temp), (int) Math.round(feels), wmo, isDay,
-                            windKmh, gustKmh, humidity, city);
+                            windKmh, gustKmh, city);
                     restoreLastWeather();
                     success = true;
                     mainHandler.post(listener::onSystemStateUpdated);
@@ -2613,10 +2156,10 @@ public final class SystemBridge {
         });
     }
 
-    private void saveLastWeather(int temp, int feels, int wmo, boolean isDay, int wind, int gust, int humidity, String city) {
+    private void saveLastWeather(int temp, int feels, int wmo, boolean isDay, int wind, int gust, String city) {
         appCtx.getSharedPreferences(PREFS_WEATHER, Context.MODE_PRIVATE).edit()
                 .putInt("temp", temp).putInt("feels", feels).putInt("wmo", wmo).putBoolean("isDay", isDay)
-                .putInt("wind", wind).putInt("gust", gust).putInt("humidity", humidity)
+                .putInt("wind", wind).putInt("gust", gust)
                 .putString("city", city).putLong("at", System.currentTimeMillis())
                 .apply();
     }
@@ -2629,7 +2172,7 @@ public final class SystemBridge {
         weatherUpdatedMs = at;
         NativeBridge.nativeUpdateWeather(
                 p.getInt("temp", 0), p.getInt("feels", 0), p.getInt("wmo", 0), p.getBoolean("isDay", true),
-                p.getInt("wind", 0), p.getInt("gust", 0), p.getInt("humidity", -1), p.getString("city", ""), true);
+                p.getInt("wind", 0), p.getInt("gust", 0), p.getString("city", ""), true);
     }
 
     private void savePositionIfMoved() {

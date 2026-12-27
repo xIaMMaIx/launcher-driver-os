@@ -32,6 +32,7 @@ impl PagerPhysics {
         self.dragging = false;
     }
 
+    #[cfg(test)]
     pub fn jump_immediate(&mut self, page: usize) {
         let p = page.min(PAGE_COUNT - 1);
         self.target_page = p;

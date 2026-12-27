@@ -21,6 +21,8 @@ pub const INTERNAL_RADIO_PKG: &str = "internal://radio";
 pub const INTERNAL_USB_MUSIC_PKG: &str = "internal://usb_music";
 pub const INTERNAL_MAP_PKG: &str = "internal://map";
 pub const INTERNAL_SOUND_PKG: &str = "internal://sound";
+/// White text on a bright picture gets hard to read beyond this.
+pub const MAX_CARD_CLEAR: i32 = 75;
 pub const INTERNAL_SETTINGS_PKG: &str = "internal://settings";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,18 +55,6 @@ impl BgMode {
             5 => BgMode::SolidColor,
             6 => BgMode::CustomImage,
             _ => BgMode::PureBlack,
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            BgMode::PureBlack => "Pure Black",
-            BgMode::MidnightBlue => "Midnight Blue",
-            BgMode::CarbonFiber => "Carbon Fiber",
-            BgMode::CrimsonSport => "Crimson Sport",
-            BgMode::EmeraldNight => "Emerald Night",
-            BgMode::SolidColor => "Custom Color",
-            BgMode::CustomImage => "Gallery Image",
         }
     }
 }
@@ -106,12 +96,13 @@ pub struct LauncherConfig {
     pub other_bg: Background,
     /// Swatch that tints the picture skin's cards and bar; the glass skin shows its background.
     pub card_color: u32,
+    /// How see-through the picture skin's cards are, in percent. 0 = the skin's normal, nearly solid look.
+    pub card_clear: i32,
     pub home_slots: [Option<AppSlot>; MAX_HOME_SLOTS],
     pub dsp_package: String,
     pub dsp_label: String,
     pub map_package: String,
     pub map_label: String,
-    pub phone_package: String,
     pub use_24h: bool,
     pub use_celsius: bool,
 }
@@ -134,12 +125,12 @@ impl Default for LauncherConfig {
                 image_path: String::new(),
             },
             card_color: 0xFF14161A,
+            card_clear: 0,
             home_slots: Default::default(),
             dsp_package: String::new(),
             dsp_label: String::new(),
             map_package: String::new(),
             map_label: String::new(),
-            phone_package: String::new(),
             use_24h: true,
             use_celsius: true,
         }
@@ -201,6 +192,7 @@ impl LauncherConfig {
         out.push_str(&format!("bg_image_path={}\n", escape(&self.bg_image_path)));
         out.push_str(&format!("skin={}\n", if self.wallpaper_skin { "wallpaper" } else { "glass" }));
         out.push_str(&format!("card_color={:08X}\n", self.card_color));
+        out.push_str(&format!("card_clear={}\n", self.card_clear));
         out.push_str(&format!("other_bg_mode={}\n", self.other_bg.mode as i32));
         out.push_str(&format!("other_bg_solid_color={:08X}\n", self.other_bg.solid_color));
         out.push_str(&format!("other_bg_image_path={}\n", escape(&self.other_bg.image_path)));
@@ -208,7 +200,6 @@ impl LauncherConfig {
         out.push_str(&format!("dsp_label={}\n", escape(&self.dsp_label)));
         out.push_str(&format!("map_package={}\n", escape(&self.map_package)));
         out.push_str(&format!("map_label={}\n", escape(&self.map_label)));
-        out.push_str(&format!("phone_package={}\n", escape(&self.phone_package)));
         out.push_str(&format!("use_24h={}\n", if self.use_24h { 1 } else { 0 }));
         out.push_str(&format!("use_celsius={}\n", if self.use_celsius { 1 } else { 0 }));
         for (i, slot) in self.home_slots.iter().enumerate() {
@@ -256,6 +247,7 @@ impl LauncherConfig {
                         cfg.card_color = c;
                     }
                 }
+                "card_clear" => cfg.card_clear = v.parse().unwrap_or(0).clamp(0, MAX_CARD_CLEAR),
                 "other_bg_mode" => {
                     if let Ok(n) = v.parse::<i32>() {
                         cfg.other_bg.mode = BgMode::from_i32(n);
@@ -271,7 +263,6 @@ impl LauncherConfig {
                 "dsp_label" => cfg.dsp_label = unescape(v),
                 "map_package" => cfg.map_package = unescape(v),
                 "map_label" => cfg.map_label = unescape(v),
-                "phone_package" => cfg.phone_package = unescape(v),
                 "use_24h" => cfg.use_24h = v == "1",
                 "use_celsius" => cfg.use_celsius = v == "1",
                 _ => {

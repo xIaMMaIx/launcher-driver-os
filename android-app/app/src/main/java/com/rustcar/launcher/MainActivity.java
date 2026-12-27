@@ -19,8 +19,6 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Ultra-lightweight Fullscreen Immersive Car Home Launcher Activity.
@@ -30,8 +28,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
     private static final int REQ_PICK_WALLPAPER = 401;
     private static final int REQ_PERMISSIONS = 402;
-    private static final int REQ_PICTURES = 403;
-    private WallpaperPicker wallpaperPicker;
+    private PictureGrid pictureGrid; // the wallpaper or slideshow chooser last opened
     private WallpaperEditor wallpaperEditor;
     private WallpaperStore wallpaperStore;
     private FrameLayout rootLayout;
@@ -55,7 +52,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         }
     };
 
-    private final BroadcastReceiver packageAndBtReceiver = new BroadcastReceiver() {
+    private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
@@ -67,8 +64,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 if (systemBridge != null && intent.getData() != null) {
                     systemBridge.onAppsChanged(intent.getData().getSchemeSpecificPart());
                 }
-            } else {
-                if (systemBridge != null) systemBridge.refreshBluetoothAsync();
             }
         }
     };
@@ -101,13 +96,14 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
 
         registerSystemReceivers();
         systemBridge.start();
-        requestOptionalPermissionsIfNeeded();
+        requestLocationPermission();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         closeWallpaperEditor();
+        if (pictureGrid != null) pictureGrid.close();
         // Pressing hardware Home button returns smoothly to Page 1!
         NativeBridge.nativeOnHomePressed();
         if (launcherView != null) {
@@ -154,8 +150,8 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     protected void onDestroy() {
         CarNotificationListener.setNavigationCallback(null);
         handler.removeCallbacksAndMessages(null);
-        if (wallpaperPicker != null) wallpaperPicker.close();
-        if (mapPane != null) mapPane.release();
+        if (pictureGrid != null) pictureGrid.close();
+        if (mapPane != null) mapPane.destroy();
         unregisterSystemReceivers();
         if (systemBridge != null) {
             systemBridge.destroy();
@@ -218,21 +214,18 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             pkgFilter.addAction(Intent.ACTION_PACKAGE_CHANGED); // switched on or off, like ZLink by the unit
             pkgFilter.addDataScheme("package");
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(packageAndBtReceiver, pkgFilter, Context.RECEIVER_EXPORTED);
+                registerReceiver(packageReceiver, pkgFilter, Context.RECEIVER_EXPORTED);
             } else {
-                registerReceiver(packageAndBtReceiver, pkgFilter);
+                registerReceiver(packageReceiver, pkgFilter);
             }
 
-            IntentFilter btFilter = new IntentFilter();
-            btFilter.addAction(Intent.ACTION_USER_UNLOCKED);
-            btFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
-            btFilter.addAction("android.bluetooth.adapter.action.STATE_CHANGED");
-            btFilter.addAction("android.bluetooth.device.action.ACL_CONNECTED");
-            btFilter.addAction("android.bluetooth.device.action.ACL_DISCONNECTED");
+            IntentFilter startFilter = new IntentFilter();
+            startFilter.addAction(Intent.ACTION_USER_UNLOCKED);
+            startFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(packageAndBtReceiver, btFilter, Context.RECEIVER_EXPORTED);
+                registerReceiver(packageReceiver, startFilter, Context.RECEIVER_EXPORTED);
             } else {
-                registerReceiver(packageAndBtReceiver, btFilter);
+                registerReceiver(packageReceiver, startFilter);
             }
             receiversRegistered = true;
         } catch (Throwable ignored) {}
@@ -241,36 +234,26 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     private void unregisterSystemReceivers() {
         if (!receiversRegistered) return;
         try {
-            unregisterReceiver(packageAndBtReceiver);
+            unregisterReceiver(packageReceiver);
         } catch (Throwable ignored) {}
         receiversRegistered = false;
     }
 
-    private void requestOptionalPermissionsIfNeeded() {
-        List<String> needed = new ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
-        }
-        if (Build.VERSION.SDK_INT >= 31
-                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.BLUETOOTH_CONNECT);
-        }
-        if (!needed.isEmpty()) {
-            try {
-                requestPermissions(needed.toArray(new String[0]), REQ_PERMISSIONS);
-            } catch (Throwable ignored) {}
-        }
+    private void requestLocationPermission() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) return;
+        try {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_PERMISSIONS);
+        } catch (Throwable ignored) {}
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_PICTURES && wallpaperPicker != null) {
-            wallpaperPicker.refresh();
+        if (requestCode == PictureGrid.REQ_PICTURES && pictureGrid != null) {
+            pictureGrid.refresh();
         }
         if (requestCode == REQ_PERMISSIONS && systemBridge != null) {
             systemBridge.startLocationUpdates();
-            systemBridge.refreshBluetoothAsync();
         }
     }
 
@@ -287,7 +270,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         if (uri == null || launcherView == null) return;
         final boolean pictureSkin = launcherView.isWallpaperSkin();
         new Thread(() -> {
-            android.graphics.Bitmap picture = wallpaperStore.load(uri);
+            Bitmap picture = wallpaperStore.load(uri);
             handler.post(() -> {
                 if (picture == null) {
                     Toast.makeText(this, "เปิดรูปนี้ไม่ได้ ลองรูปอื่น", Toast.LENGTH_SHORT).show();
@@ -322,13 +305,13 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     }
 
     /** @param loaded the decoded picture, or null to read it first */
-    private void saveWallpaper(Uri uri, android.graphics.Bitmap loaded, WallpaperStore.Framing framing, boolean pictureSkin) {
+    private void saveWallpaper(Uri uri, Bitmap loaded, WallpaperStore.Framing framing, boolean pictureSkin) {
         android.graphics.Point screen = new android.graphics.Point();
         getWindowManager().getDefaultDisplay().getRealSize(screen);
         final int w = Math.max(screen.x, screen.y);
         final int h = Math.min(screen.x, screen.y);
         new Thread(() -> {
-            android.graphics.Bitmap picture = loaded != null ? loaded : wallpaperStore.load(uri);
+            Bitmap picture = loaded != null ? loaded : wallpaperStore.load(uri);
             String savedPath = picture == null ? null : wallpaperStore.save(uri, picture, framing, w, h, pictureSkin);
             handler.post(() -> {
                 if (savedPath == null) {
@@ -345,11 +328,20 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         }).start();
     }
 
+    private void openSlideshowPicker() {
+        if (pictureGrid != null) pictureGrid.close();
+        pictureGrid = new SlideshowPicker(this, () -> {
+            mapPane.refreshSlides();
+            launcherView.invalidate(); // the settings show how many there are
+        });
+        pictureGrid.show();
+    }
+
     private void openWallpaperPicker() {
-        if (wallpaperPicker != null) wallpaperPicker.close();
+        if (pictureGrid != null) pictureGrid.close();
         launcherView.syncFromRust(); // the skin may have changed in the touch that brought us here
         final Uri current = wallpaperStore.current(launcherView.isWallpaperSkin());
-        wallpaperPicker = new WallpaperPicker(this, current != null, new WallpaperPicker.Callback() {
+        pictureGrid = new WallpaperPicker(this, current != null, new WallpaperPicker.Callback() {
             @Override
             public void onPicked(Uri uri) {
                 editWallpaper(uri, false);
@@ -361,16 +353,11 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             }
 
             @Override
-            public void onPermissionNeeded(String permission) {
-                requestPermissions(new String[]{permission}, REQ_PICTURES);
-            }
-
-            @Override
             public void onOtherApp() {
                 openSystemPicturePicker();
             }
         });
-        wallpaperPicker.show();
+        pictureGrid.show();
     }
 
     private void openSystemPicturePicker() {
@@ -400,9 +387,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             case NativeBridge.ACTION_LAUNCH_MAP:
                 systemBridge.launchMapApp(arg);
                 break;
-            case NativeBridge.ACTION_LAUNCH_PHONE:
-                systemBridge.launchPhone(arg);
-                break;
             case NativeBridge.ACTION_VOLUME_UP:
                 systemBridge.adjustVolume(true);
                 break;
@@ -417,9 +401,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             case NativeBridge.ACTION_OPEN_MEDIA_APP:
                 systemBridge.openMediaApp(arg);
                 break;
-            case NativeBridge.ACTION_OPEN_BLUETOOTH:
-                systemBridge.openBluetoothSettings();
-                break;
             case NativeBridge.ACTION_REFRESH_WEATHER:
                 systemBridge.refreshWeatherAsync(true);
                 break;
@@ -431,9 +412,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 break;
             case NativeBridge.ACTION_OPEN_NOTIFICATION_ACCESS:
                 systemBridge.openNotificationAccessSettings();
-                break;
-            case NativeBridge.ACTION_REQUEST_PERMISSIONS:
-                requestOptionalPermissionsIfNeeded();
                 break;
             case NativeBridge.ACTION_REBUILD_BG:
                 if (launcherView != null) {
@@ -450,9 +428,6 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                 try {
                     systemBridge.mediaSeekTo(Long.parseLong(arg));
                 } catch (Throwable ignored) {}
-                break;
-            case NativeBridge.ACTION_OPEN_RECENTS:
-                systemBridge.openRecentApps();
                 break;
             case NativeBridge.ACTION_OPEN_PLAYER:
                 systemBridge.openPlayer(arg);
@@ -479,6 +454,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             case NativeBridge.ACTION_EDIT_VOLUME_LOCK:
                 VolumeLockDialog.show(this, systemBridge.getLockedVolume(), systemBridge.getVolumeLevel(),
                         systemBridge.getMaxVolume(), systemBridge::setVolumeLock);
+                break;
+            case NativeBridge.ACTION_EDIT_SLIDESHOW:
+                openSlideshowPicker();
                 break;
             case NativeBridge.ACTION_OPEN_WIFI:
                 systemBridge.openWifiSettings();

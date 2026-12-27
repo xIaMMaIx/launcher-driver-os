@@ -6,14 +6,18 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -30,7 +34,8 @@ import java.util.Locale;
 /**
  * Google Maps (the embedded web map, see assets/map.html) shown inside the Page 2 map card.
  * The WebView is created on the first visit to the page, paused whenever it is out of sight,
- * and dropped when memory runs low, so Page 1 alone never pays for it.
+ * and dropped when memory runs low, so Page 1 alone never pays for it. Without internet a
+ * slideshow of the driver's pictures takes its place.
  */
 final class MapPane extends FrameLayout {
 
@@ -40,10 +45,13 @@ final class MapPane extends FrameLayout {
     }
 
     private static final long RETRY_MS = 15000L;
+    private static final long OFFLINE_AFTER_MS = 8000L; // a map on screen survives short gaps
     private static final double DEFAULT_LAT = 13.7563, DEFAULT_LON = 100.5018; // Bangkok, until a GPS fix
 
     private final FrameLayout card;
     private final TextView message;
+    private final SlideshowView slides;
+    private final TextView slidesNote;
     private final TurnBanner turnBanner;
     private final LocationSource location;
     private final Runnable openMapApp;
@@ -53,11 +61,35 @@ final class MapPane extends FrameLayout {
     private boolean activityResumed;
     private boolean onScreen;
     private boolean pageReady;
+    private boolean mapShown;
+    private boolean online;
+    private boolean offlineForLong;
+    private boolean tryAnyway; // the driver asked for the map although Android reports no internet
+    private boolean slidesShown;
+    private boolean listening;
     private double sentLat, sentLon;
     private float sentDeg;
     private float radius;
 
     private final Runnable retryRunnable = this::load;
+    private final Runnable offlineRunnable = () -> {
+        offlineForLong = true;
+        chooseContent();
+    };
+
+    private final ConnectivityManager connectivity;
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+            boolean ok = hasInternet(caps);
+            post(() -> setOnline(ok));
+        }
+
+        @Override
+        public void onLost(Network network) {
+            post(() -> setOnline(false));
+        }
+    };
 
     MapPane(Context context, LocationSource location, Runnable openMapApp) {
         super(context);
@@ -79,11 +111,34 @@ final class MapPane extends FrameLayout {
             if (pageFailed || web == null) load();
         });
         card.addView(message, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        slides = new SlideshowView(context);
+        slides.setVisibility(GONE);
+        card.addView(slides, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        slidesNote = new TextView(context);
+        slidesNote.setTypeface(Fonts.regular(context));
+        slidesNote.setTextColor(0xFFFFFFFF);
+        slidesNote.setGravity(Gravity.CENTER);
+        slidesNote.setVisibility(GONE);
+        slidesNote.setOnClickListener(v -> {
+            tryAnyway = true;
+            slidesNote.setText("กำลังโหลดแผนที่…");
+            load();
+        });
+        card.addView(slidesNote);
         turnBanner = new TurnBanner(context);
         turnBanner.setOnClickListener(v -> openMapApp.run());
         card.addView(turnBanner);
         card.setVisibility(INVISIBLE);
         addView(card);
+
+        connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        try {
+            online = hasInternet(connectivity.getNetworkCapabilities(connectivity.getActiveNetwork()));
+            connectivity.registerDefaultNetworkCallback(networkCallback);
+            listening = true;
+        } catch (RuntimeException e) { // cannot tell: let the map try, a failure brings the slideshow
+            online = true;
+        }
     }
 
     /** Places the pane over the page viewport and the map card inside it (window pixels). */
@@ -101,7 +156,20 @@ final class MapPane extends FrameLayout {
         radius = cornerRadius;
         card.invalidateOutline();
         message.setTextSize(TypedValue.COMPLEX_UNIT_PX, ch * 0.036f);
+        slidesNote.setTextSize(TypedValue.COMPLEX_UNIT_PX, ch * 0.030f);
+        int noteH = Math.round(ch * 0.085f), inset = Math.round(ch * 0.025f);
+        slidesNote.setPadding(noteH / 2, 0, noteH / 2, 0);
+        GradientDrawable noteBg = new GradientDrawable();
+        noteBg.setColor(0xB3101215);
+        noteBg.setCornerRadius(noteH * 0.5f);
+        slidesNote.setBackground(noteBg);
+        LayoutParams note = new LayoutParams(LayoutParams.WRAP_CONTENT, noteH);
+        note.gravity = Gravity.BOTTOM | Gravity.LEFT;
+        note.leftMargin = note.bottomMargin = inset;
+        slidesNote.setLayoutParams(note);
         turnBanner.setCardSize(Math.round(cw), Math.round(ch), cornerRadius);
+        // Usually called while the window is being laid out, when Android drops the request made above
+        post(this::requestLayout);
     }
 
     /** Main thread. Shows the next turn over the map, or hides it when {@code info} is null. */
@@ -120,7 +188,10 @@ final class MapPane extends FrameLayout {
         if (card.getVisibility() != vis) card.setVisibility(vis);
         card.setTranslationX(offset);
         onScreen = visible;
-        if (visible && settled && web == null && !pageFailed && activityResumed) load();
+        if (visible && settled && activityResumed) {
+            if (web == null && !pageFailed && (online || tryAnyway)) load();
+            chooseContent();
+        }
         updateRunning();
         if (running) sendFix(bearing);
     }
@@ -133,6 +204,10 @@ final class MapPane extends FrameLayout {
         sentLon = fix[1];
         sentDeg = bearing;
         web.evaluateJavascript(String.format(Locale.US, "setFix(%.6f,%.6f,%.0f)", sentLat, sentLon, sentDeg), null);
+    }
+
+    void refreshSlides() {
+        slides.refresh();
     }
 
     void onActivityResumed(boolean resumed) {
@@ -148,8 +223,40 @@ final class MapPane extends FrameLayout {
             if (run) web.onResume();
             else web.onPause();
         }
+        slides.setRunning(run && slidesShown);
         removeCallbacks(retryRunnable);
-        if (run && pageFailed) postDelayed(retryRunnable, 500L);
+        if (run && pageFailed && online) postDelayed(retryRunnable, 500L);
+    }
+
+    private static boolean hasInternet(NetworkCapabilities caps) {
+        // "Validated" matters: the phone's own Wi-Fi for Android Auto is connected but leads nowhere
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
+    private void setOnline(boolean now) {
+        if (now == online) return;
+        online = now;
+        tryAnyway = false;
+        offlineForLong = false;
+        removeCallbacks(offlineRunnable);
+        if (now && running && pageFailed) load();
+        if (!now && mapShown) postDelayed(offlineRunnable, OFFLINE_AFTER_MS);
+        chooseContent();
+    }
+
+    /** Slideshow while there is no map to show. It stays until the map is really there, not just loading. */
+    private void chooseContent() {
+        boolean noMap = pageFailed || (!online && !tryAnyway && (!mapShown || offlineForLong));
+        if (!noMap && !mapShown) return;
+        if (noMap) slidesNote.setText(online ? "โหลดแผนที่ไม่ได้ · แตะเพื่อลองใหม่" : "ไม่มีอินเทอร์เน็ต · แตะเพื่อลองแผนที่");
+        if (noMap == slidesShown) return;
+        slidesShown = noMap;
+        slides.setVisibility(noMap ? VISIBLE : GONE);
+        slidesNote.setVisibility(noMap ? VISIBLE : GONE);
+        // Nothing below may take touches, so a swipe over the pictures turns the page
+        message.setVisibility(noMap ? GONE : VISIBLE);
+        if (web != null && pageReady) web.setVisibility(noMap ? INVISIBLE : VISIBLE);
+        slides.setRunning(running && noMap);
     }
 
     void onTrimMemory(int level) {
@@ -159,7 +266,16 @@ final class MapPane extends FrameLayout {
         if (!running && (level >= limit || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)) release();
     }
 
+    void destroy() {
+        if (listening) connectivity.unregisterNetworkCallback(networkCallback);
+        listening = false;
+        removeCallbacks(offlineRunnable);
+        release();
+    }
+
+    /** Frees the map and the pictures; both come back with the next visit to the page. */
     void release() {
+        slides.release();
         removeCallbacks(retryRunnable);
         if (web != null) {
             card.removeView(web);
@@ -168,6 +284,7 @@ final class MapPane extends FrameLayout {
         }
         pageReady = false;
         pageFailed = false;
+        mapShown = false;
     }
 
     private void load() {
@@ -181,12 +298,14 @@ final class MapPane extends FrameLayout {
                 web = null;
                 pageFailed = true;
                 message.setText("จอนี้ไม่มี WebView จึงแสดงแผนที่ไม่ได้\nใช้ปุ่มเปิดแผนที่แทน");
+                chooseContent();
                 return;
             }
             card.addView(web, 1, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         }
         web.setVisibility(INVISIBLE);
         pageReady = false;
+        mapShown = false;
         sentLat = sentLon = 0;
         try {
             web.loadDataWithBaseURL("https://launcher.invalid/", readMapPage(), "text/html", "utf-8", null);
@@ -214,8 +333,11 @@ final class MapPane extends FrameLayout {
         pageFailed = true;
         if (web != null) web.setVisibility(INVISIBLE);
         message.setText("โหลดแผนที่ไม่ได้ ตรวจอินเทอร์เน็ต\nแตะเพื่อลองใหม่");
+        mapShown = false;
+        tryAnyway = false;
+        chooseContent();
         removeCallbacks(retryRunnable);
-        if (running) postDelayed(retryRunnable, RETRY_MS);
+        if (running && online) postDelayed(retryRunnable, RETRY_MS); // offline: setOnline loads it
     }
 
     private static boolean isGoogleMapsHost(Uri uri) {
@@ -241,6 +363,14 @@ final class MapPane extends FrameLayout {
                     && event.getEventTime() - event.getDownTime() < 300;
             if (pageReady && (tap || event.getPointerCount() > 1)) w.evaluateJavascript("touched()", null);
             return false;
+        });
+        w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (view != web || !"shown".equals(title)) return;
+                mapShown = true;
+                chooseContent();
+            }
         });
         w.setWebViewClient(new WebViewClient() {
             @Override

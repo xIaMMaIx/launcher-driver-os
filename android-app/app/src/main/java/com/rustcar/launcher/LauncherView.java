@@ -22,7 +22,6 @@ import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.HashMap;
 import java.util.Date;
@@ -57,8 +56,20 @@ public final class LauncherView extends View {
     private static final int R_VOLUME = 192, R_DRIVE_VOLUME = 204; // card, minus, plus
     private static final int RECT_FLOATS = 216;
 
+    // Indexes into fState[], iState[] and strSnap[], in the order written by the functions in lib.rs
+    private static final int F_PAGE_SCROLL = 0, F_OVERLAY_SCROLL = 1, F_MEDIA_PROGRESS = 2, F_SPEED = 3, F_BEARING = 4;
+    private static final int F_TOAST = 5, F_VOLUME_BAR = 6, F_GRID_CELL_H = 7, F_DOCK_SCROLL = 8;
+    private static final int I_PAGE = 0, I_OVERLAY = 1, I_PICKER_SLOT = 2, I_EDITING = 3, I_PRESSED_RAIL = 4, I_BG_MODE = 5;
+    private static final int I_BG_COLOR = 6, I_PLAYING = 7, I_TEMP = 8, I_WEATHER = 9, I_CARD_COLOR = 10, I_GPS_FIX = 11;
+    private static final int I_DRIVER_RIGHT = 12, I_PICTURE_SKIN = 13, I_CLOCK_24H = 14, I_CELSIUS = 15, I_VOLUME_PCT = 16, I_LAYOUT_REV = 17;
+    private static final int I_IS_DAY = 18, I_WIND = 19, I_WMO_CODE = 20, I_HAS_WEATHER = 21, I_WIFI = 22, I_GRID_COLS = 23;
+    private static final int I_PICKER_EXTRA = 24, I_DOCK_COUNT = 25, I_SCREEN_OFF = 26, I_SEEKING = 27, I_MEDIA_POS = 28, I_MEDIA_LENGTH = 29;
+    private static final int I_CARD_CLEAR = 30, I_SETTINGS_TAB = 31;
+    private static final int S_MEDIA_APP = 0, S_TITLE = 1, S_ARTIST = 2, S_PLACE = 3, S_BG_PATH = 4, S_SOUND_APP = 5;
+    private static final int S_MAP_APP = 6, S_MAP_NAME = 7, S_COORDS = 8, S_TOAST = 9, S_DOCK = 10;
+
     private static final int TEXT_DIM = 0xFFB0B6BE;
-    private static final int ACCENT = 0xFFD3ECF9, ON_ACCENT = 0xFF0B3A55;
+    private static final int ACCENT = 0xFFD3ECF9, ON_ACCENT = 0xFF0B3A55, MUTED = 0xFFFF9A8F;
 
     private static final int PAGE_COUNT = 2;
     private static final int DOCK_COLS = 6;
@@ -91,8 +102,8 @@ public final class LauncherView extends View {
 
     // Pre-allocated JNI transfer buffers (0 allocations per frame)
     private final float[] rects = new float[RECT_FLOATS];
-    private final float[] fState = new float[16];
-    private final int[] iState = new int[36];
+    private final float[] fState = new float[F_DOCK_SCROLL + 1];
+    private final int[] iState = new int[I_SETTINGS_TAB + 1];
     private final float[] settingsItems = new float[160];
     private int settingsItemCount = 0;
     private int layoutRev = -1;
@@ -101,7 +112,8 @@ public final class LauncherView extends View {
     private String titleLayoutText = "";
 
     // Cached strings snapshot
-    private final String[] strSnap = new String[14 + DOCK_SLOTS];
+    private String rawStrings = "";
+    private final String[] strSnap = new String[S_DOCK + DOCK_SLOTS];
     private final String[] homePkgs = new String[DOCK_SLOTS];
     private final String[] homeLabels = new String[DOCK_SLOTS];
 
@@ -135,6 +147,7 @@ public final class LauncherView extends View {
 
     // Cached neutral smoked-glass gradients (rebuilt only on resize)
     private Bitmap bgBitmap;
+    private final android.graphics.Rect srcTmp = new android.graphics.Rect();
     private Bitmap albumArtBitmap;
     private LinearGradient railGrad;
     private LinearGradient topShade; // keeps the clock readable over bright pictures
@@ -174,8 +187,10 @@ public final class LauncherView extends View {
 
             boolean keepGoing = NativeBridge.nativeTick(dt, now);
             drainRustActions();
+            float toastBefore = fState[F_TOAST];
             NativeBridge.nativeGetFrameState(fState, iState);
-            syncLayers();
+            if (fState[F_TOAST] > toastBefore) syncFromRust(); // a long press shows a new message
+            else syncLayers();
             invalidate();
 
             if (keepGoing) {
@@ -206,7 +221,6 @@ public final class LauncherView extends View {
 
         setFocusable(true);
         setFocusableInTouchMode(true);
-
     }
 
     @Override
@@ -224,7 +238,7 @@ public final class LauncherView extends View {
 
     private void buildCachedShaders() {
         // Subtle glossy reflection along the rail, brightest at the screen edge
-        boolean railRight = iState[15] == 1;
+        boolean railRight = iState[I_DRIVER_RIGHT] == 1;
         float railEdge = railRight ? rects[R_RAIL] + rects[R_RAIL + 2] : 0f;
         float railInner = railRight ? rects[R_RAIL] : Math.max(1f, rects[R_RAIL + 2]);
         railGrad = new LinearGradient(
@@ -244,7 +258,6 @@ public final class LauncherView extends View {
                 new int[]{0x04FFFFFF, 0x22FFFFFF, 0x22FFFFFF, 0x04FFFFFF},
                 new float[]{0f, 0.14f, 0.86f, 1f},
                 Shader.TileMode.CLAMP);
-
 
         // Weather icon shaders are built once around (0,0) at radius WX_R; drawWeatherAt scales them into place
         final float wCx = 0f, wCy = 0f, wR = WX_R;
@@ -300,19 +313,20 @@ public final class LauncherView extends View {
     public void syncFromRust() {
         NativeBridge.nativeGetFrameState(fState, iState);
         String raw = NativeBridge.nativeGetStringsSnapshot();
-        if (raw != null) {
+        if (raw != null && !raw.equals(rawStrings)) {
+            rawStrings = raw;
             String[] lines = raw.split("\n", -1);
             int n = Math.min(lines.length, strSnap.length);
             for (int i = 0; i < n; i++) strSnap[i] = lines[i];
             for (int i = 0; i < DOCK_SLOTS; i++) {
-                parseSlotLine(14 + i < lines.length ? lines[14 + i] : "", homePkgs, homeLabels, i);
+                parseSlotLine(S_DOCK + i < lines.length ? lines[S_DOCK + i] : "", homePkgs, homeLabels, i);
             }
-            bridge.prewarmIcons(homePkgs);
         }
+        bridge.prewarmIcons(homePkgs);
         // Driver side or phone connection changed the layout: refresh everything derived from it
-        boolean layoutChanged = iState[20] != layoutRev;
+        boolean layoutChanged = iState[I_LAYOUT_REV] != layoutRev;
         if (layoutChanged) {
-            layoutRev = iState[20];
+            layoutRev = iState[I_LAYOUT_REV];
             NativeBridge.nativeGetLayoutRects(rects);
             buildCachedShaders();
             if (mapPane != null) {
@@ -322,7 +336,7 @@ public final class LauncherView extends View {
                         cardRadius());
             }
         }
-        if (layoutChanged || iState[1] == 1) {
+        if (layoutChanged || iState[I_OVERLAY] == 1) {
             settingsItemCount = NativeBridge.nativeGetSettingsItems(settingsItems) / 5;
         }
         syncLayers();
@@ -378,41 +392,24 @@ public final class LauncherView extends View {
         if (w <= 0 || h <= 0) return;
 
         syncFromRust();
-        int bgMode = iState[5];
-        String bgPath = strSnap[7];
+        int bgMode = iState[I_BG_MODE];
+        String bgPath = strSnap[S_BG_PATH];
 
-        if (bgMode == 0 || bgMode == 5) {
-            if (bgBitmap != null) {
-                bgBitmap.recycle();
-                bgBitmap = null;
-            }
-            invalidate();
-            return;
+        if (bgBitmap != null) {
+            bgBitmap.recycle();
+            bgBitmap = null;
         }
-
-        if (bgMode == 6 && bgPath != null && !bgPath.isEmpty()) {
-            File f = new File(bgPath);
-            if (f.exists()) {
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                // 565 shows bands in skies, which the glass skin hides behind its panels
-                opts.inPreferredConfig = isWallpaperSkin() ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565;
-                Bitmap loaded = BitmapFactory.decodeFile(bgPath, opts);
-                if (loaded != null) {
-                    if (bgBitmap != null) bgBitmap.recycle();
-                    bgBitmap = loaded;
-                    invalidate();
-                    return;
-                }
-            }
-        }
-
-        int bw = (bgMode == 2) ? Math.min(w, 1280) : Math.max(320, Math.min(w / 2, 640));
-        int bh = (bgMode == 2) ? Math.min(h, 720) : Math.max(180, Math.min(h / 2, 360));
-        if (bgBitmap == null || bgBitmap.getWidth() != bw || bgBitmap.getHeight() != bh) {
-            if (bgBitmap != null) bgBitmap.recycle();
+        if (bgMode == 6) {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            // 565 shows bands in skies, which the glass skin hides behind its panels
+            opts.inPreferredConfig = isWallpaperSkin() ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565;
+            bgBitmap = BitmapFactory.decodeFile(bgPath, opts); // null when the file is gone: stays black
+        } else if (bgMode != 0 && bgMode != 5) { // plain colours need no bitmap
+            int bw = (bgMode == 2) ? Math.min(w, 1280) : Math.max(320, Math.min(w / 2, 640));
+            int bh = (bgMode == 2) ? Math.min(h, 720) : Math.max(180, Math.min(h / 2, 360));
             bgBitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565);
+            NativeBridge.nativeRenderBackground(bgBitmap, bgMode);
         }
-        NativeBridge.nativeRenderBackground(bgBitmap, bgMode);
         invalidate();
     }
 
@@ -435,6 +432,10 @@ public final class LauncherView extends View {
         }
         long now = SystemClock.uptimeMillis();
         NativeBridge.nativeOnTouch(act, event.getX(), event.getY(), now);
+        if (act == 1) { // a drag only moves things, and the next frame reads where they are
+            kickAnimation();
+            return true;
+        }
         drainRustActions();
         syncFromRust();
         kickAnimation();
@@ -453,17 +454,17 @@ public final class LauncherView extends View {
         if (w <= 0 || h <= 0) return;
 
         // Display Blackout / Screen Off mode: pure #000000 with zero UI overdraw (tap anywhere to wake)
-        if (iState[32] == 1) {
+        if (iState[I_SCREEN_OFF] == 1) {
             canvas.drawColor(Color.BLACK);
             return;
         }
 
         // 1. Background Layer (Pure Black #000000 by default on first launch)
-        int bgMode = iState[5];
+        int bgMode = iState[I_BG_MODE];
         if (bgMode == 0) {
             canvas.drawColor(Color.BLACK);
         } else if (bgMode == 5) {
-            canvas.drawColor(iState[6] | 0xFF000000);
+            canvas.drawColor(iState[I_BG_COLOR] | 0xFF000000);
         } else if (bgBitmap != null && !bgBitmap.isRecycled()) {
             rTmp.set(0, 0, w, h);
             canvas.drawBitmap(bgBitmap, null, rTmp, bmpPaint);
@@ -480,7 +481,7 @@ public final class LauncherView extends View {
         // 3. Swipable 2-Page Viewport
         float pvX = rects[R_VIEWPORT], pvY = rects[R_VIEWPORT + 1];
         float pvW = rects[R_VIEWPORT + 2], pvH = rects[R_VIEWPORT + 3];
-        float scrollX = fState[0];
+        float scrollX = fState[F_PAGE_SCROLL];
 
         canvas.save();
         canvas.clipRect(pvX - 4f, pvY - 4f, pvX + pvW + 4f, pvY + pvH + 4f);
@@ -501,12 +502,11 @@ public final class LauncherView extends View {
         else drawBottomBar(canvas);
 
         // 5. Active Modal Overlay (Settings / All Apps / App Picker)
-        int overlay = iState[1];
+        int overlay = iState[I_OVERLAY];
         if (overlay != 0) {
             drawOverlay(canvas, overlay);
             if (pictureSkin) drawRail(canvas); // still usable, so not dimmed
         }
-
     }
 
     /** Darkens the top of the picture so the clock stays readable. */
@@ -532,12 +532,12 @@ public final class LauncherView extends View {
 
     /** Volume OSD and toast, drawn by {@link FloatingLayer} so they also appear above the live map. */
     private void drawFloating(Canvas canvas) {
-        if (iState[32] == 1) return;
-        if (fState[6] > 0f) {
+        if (iState[I_SCREEN_OFF] == 1) return;
+        if (fState[F_VOLUME_BAR] > 0f) {
             drawVolumeOsd(canvas);
         }
-        if (fState[5] > 0f && strSnap[13] != null && !strSnap[13].isEmpty()) {
-            drawToast(canvas, strSnap[13], Math.min(1f, fState[5] * 2.5f));
+        if (fState[F_TOAST] > 0f && strSnap[S_TOAST] != null && !strSnap[S_TOAST].isEmpty()) {
+            drawToast(canvas, strSnap[S_TOAST], Math.min(1f, fState[F_TOAST] * 2.5f));
         }
     }
 
@@ -554,8 +554,8 @@ public final class LauncherView extends View {
             fillPaint.setShader(null);
         }
 
-        int overlay = iState[1];
-        int pressed = iState[4];
+        int overlay = iState[I_OVERLAY];
+        int pressed = iState[I_PRESSED_RAIL];
         float screenH = Math.max(360f, getHeight());
 
         for (int i = pictureSkin ? 2 : 0; i < 4; i++) { // the picture skin has a volume card instead
@@ -656,12 +656,7 @@ public final class LauncherView extends View {
             c.drawRoundRect(r, rad, rad, fillPaint);
             return;
         }
-        if (grad != null) {
-            fillPaint.setShader(grad);
-        } else {
-            fillPaint.setShader(null);
-            fillPaint.setColor(0x32141820);
-        }
+        fillPaint.setShader(grad);
         c.drawRoundRect(r, rad, rad, fillPaint);
         fillPaint.setShader(null);
 
@@ -682,14 +677,23 @@ public final class LauncherView extends View {
     }
 
     private int tint(int part) {
+        int color = cardTints()[part];
+        return part == TINT_CARD ? seeThrough(color, iState[I_CARD_CLEAR]) : color;
+    }
+
+    private int[] cardTints() {
         for (int i = 0; i < SOLID_SWATCHES.length; i++) {
-            if (SOLID_SWATCHES[i] == iState[13]) return CARD_TINTS[i][part];
+            if (SOLID_SWATCHES[i] == iState[I_CARD_COLOR]) return CARD_TINTS[i];
         }
-        return CARD_TINTS[2][part];
+        return CARD_TINTS[2];
+    }
+
+    private static int seeThrough(int color, int percent) {
+        return (color >>> 24) * (100 - percent) / 100 << 24 | (color & 0xFFFFFF);
     }
 
     boolean isWallpaperSkin() {
-        return iState[16] == 1;
+        return iState[I_PICTURE_SKIN] == 1;
     }
 
     // -------------------------------------------------------------------------
@@ -706,17 +710,17 @@ public final class LauncherView extends View {
         setRect(rTmp, R_SPEED_CARD);
         drawSmokedGlass(canvas, rTmp, cardRadius(), null, 0);
         drawCardLabel(canvas, "ความเร็ว");
-        boolean hasFix = iState[14] == 1;
+        boolean hasFix = iState[I_GPS_FIX] == 1;
         float h = rTmp.height();
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setColor(hasFix ? 0xFFFFFFFF : 0x80FFFFFF);
         textPaint.setTextSize(Math.min(h * 0.32f, rTmp.width() * 0.42f));
-        canvasDrawCenteredText(canvas, hasFix ? String.valueOf(Math.round(fState[3])) : "--", rTmp.centerX(), rTmp.top + h * 0.43f);
+        canvasDrawCenteredText(canvas, hasFix ? String.valueOf(Math.round(fState[F_SPEED])) : "--", rTmp.centerX(), rTmp.top + h * 0.43f);
         textPaint.setColor(TEXT_DIM);
         float maxW = rTmp.width() * 0.88f;
         drawAutoFitCenteredLine(canvas, "กม./ชม.", rTmp.centerX(), rTmp.top + h * 0.645f, maxW, h * 0.066f, h * 0.05f);
         if (hasFix) textPaint.setColor(0xFFFFFFFF);
-        float deg = ((fState[4] % 360f) + 360f) % 360f;
+        float deg = ((fState[F_BEARING] % 360f) + 360f) % 360f;
         String foot = hasFix ? COMPASS_DIRS[Math.round(deg / 45f) % 8] : "รอสัญญาณ GPS";
         drawAutoFitCenteredLine(canvas, foot, rTmp.centerX(), rTmp.top + h * 0.85f, maxW, h * 0.068f, h * 0.046f);
 
@@ -726,7 +730,7 @@ public final class LauncherView extends View {
         drawCardLabel(canvas, "ทางลัด");
         boolean auto = bridge.isAndroidAutoConnected();
         drawShortcut(canvas, R_SHORTCUT_AUTO, bridge.androidAutoComponent(), "Android Auto", auto ? "ต่ออยู่" : "ยังไม่ได้ต่อ", auto);
-        drawShortcut(canvas, R_SHORTCUT_MAP, strSnap[10], "แผนที่", strSnap[11], false);
+        drawShortcut(canvas, R_SHORTCUT_MAP, strSnap[S_MAP_APP], "แผนที่", strSnap[S_MAP_NAME], false);
     }
 
     /** Small heading at the top left of the card in rTmp. */
@@ -747,7 +751,7 @@ public final class LauncherView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFFFFFFFF);
         textPaint.setTextSize(h * 0.62f);
-        canvasDrawCenteredText(canvas, (iState[17] == 1 ? fmtTime24 : fmtTime12).format(dateTmp), rTmp.left, rTmp.top + h * 0.34f);
+        canvasDrawCenteredText(canvas, (iState[I_CLOCK_24H] == 1 ? fmtTime24 : fmtTime12).format(dateTmp), rTmp.left, rTmp.top + h * 0.34f);
         drawAutoFitCenteredLine(canvas, fmtDateLong.format(dateTmp), rTmp.left, rTmp.top + h * 0.82f, rTmp.width(), h * 0.20f, h * 0.14f);
     }
 
@@ -755,35 +759,47 @@ public final class LauncherView extends View {
     private void drawWeatherChip(Canvas canvas) {
         setRect(rTmp, R_INFO_CARD);
         float h = rTmp.height();
+        float pad = h * 0.36f;
+        float glyphR = h * 0.27f;
+        float tempDx = pad + glyphR * 2.65f; // clear of the sun's rays, which reach past glyphR
+        boolean hasWeather = iState[I_HAS_WEATHER] == 1;
+        String temp = "", label = "";
+        float tempW = 0f;
+        textPaint.setTypeface(tfRegular);
+        if (hasWeather) {
+            temp = iState[I_TEMP] + (iState[I_CELSIUS] == 1 ? "°C" : "°F");
+            boolean old = System.currentTimeMillis() - bridge.getWeatherUpdatedMs() > 3 * 3600_000L;
+            label = old ? weatherAgeLabel() : weatherConditionLabel(iState[I_WEATHER], iState[I_WMO_CODE]);
+            textPaint.setTextSize(h * 0.36f);
+            tempW = textPaint.measureText(temp);
+            // Long labels ("มีเมฆบางส่วน") grow the pill to the left instead of being cut off
+            textPaint.setTextSize(h * 0.22f);
+            float need = tempDx + tempW + h * 0.2f + textPaint.measureText(label) + pad;
+            rTmp.left = Math.min(rTmp.left, rTmp.right - need);
+        }
         fillPaint.setShader(null);
         fillPaint.setColor(tint(TINT_CARD));
         canvas.drawRoundRect(rTmp, h * 0.5f, h * 0.5f, fillPaint);
-        float pad = h * 0.36f;
-        textPaint.setTypeface(tfRegular);
-        if (iState[26] != 1) {
+        if (!hasWeather) {
             textPaint.setTextAlign(Paint.Align.CENTER);
             textPaint.setColor(TEXT_DIM);
             drawAutoFitCenteredLine(canvas, "ยังไม่มีข้อมูลอากาศ", rTmp.centerX(), rTmp.centerY(), rTmp.width() - pad * 2f, h * 0.27f, h * 0.2f);
             return;
         }
-        float glyphR = h * 0.27f;
         canvas.save();
-        canvas.translate(rTmp.left + pad + glyphR * 0.9f, rTmp.centerY());
+        canvas.translate(rTmp.left + pad + glyphR * 0.7f, rTmp.centerY());
         canvas.scale(glyphR / WX_R, glyphR / WX_R);
-        drawWeatherGlyph(canvas, 0f, 0f, WX_R, Math.max(0, Math.min(11, iState[9])), iState[21] == 1, iState[22]);
+        drawWeatherGlyph(canvas, 0f, 0f, WX_R, Math.max(0, Math.min(11, iState[I_WEATHER])), iState[I_IS_DAY] == 1, iState[I_WIND]);
         canvas.restore();
-        String temp = iState[8] + (iState[18] == 1 ? "°C" : "°F");
-        float x = rTmp.left + pad + glyphR * 2.3f;
+        float x = rTmp.left + tempDx;
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFFFFFFFF);
         textPaint.setTextSize(h * 0.36f);
         canvasDrawCenteredText(canvas, temp, x, rTmp.centerY());
-        x += textPaint.measureText(temp) + h * 0.16f;
-        boolean old = System.currentTimeMillis() - bridge.getWeatherUpdatedMs() > 3 * 3600_000L;
+        x += tempW + h * 0.14f;
         textPaint.setTextAlign(Paint.Align.RIGHT);
         textPaint.setColor(TEXT_DIM);
-        drawAutoFitCenteredLine(canvas, old ? weatherAgeLabel() : weatherConditionLabel(iState[9], iState[25]),
-                rTmp.right - pad, rTmp.centerY(), rTmp.right - pad - x, h * 0.24f, h * 0.17f);
+        drawAutoFitCenteredLine(canvas, label, rTmp.right - pad, rTmp.centerY(), rTmp.right - pad - x, h * 0.24f, h * 0.17f);
     }
 
     /** The picture skin rounds every icon alike, since some fill their whole square with white. */
@@ -834,17 +850,46 @@ public final class LauncherView extends View {
         if (tall) {
             drawCardLabel(canvas, bridge.getLockedVolume() < 0 ? "เสียง" : "เสียง · ล็อก " + bridge.getLockedVolume());
             textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setColor(0xFFFFFFFF);
-            textPaint.setTextSize(Math.min(h * 0.30f, rTmp.width() * 0.42f));
-            canvasDrawCenteredText(canvas, value, rTmp.centerX(), rTmp.top + h * 0.43f);
+            if (bridge.isMuted()) {
+                drawMutedSpeaker(canvas, rTmp.centerX(), rTmp.top + h * 0.355f, h * 0.10f);
+                textPaint.setColor(MUTED);
+                drawAutoFitCenteredLine(canvas, "ปิดเสียงอยู่", rTmp.centerX(), rTmp.top + h * 0.555f, rTmp.width() * 0.86f, h * 0.085f, h * 0.06f);
+            } else {
+                textPaint.setColor(0xFFFFFFFF);
+                textPaint.setTextSize(Math.min(h * 0.30f, rTmp.width() * 0.42f));
+                canvasDrawCenteredText(canvas, value, rTmp.centerX(), rTmp.top + h * 0.43f);
+            }
         } else {
             textPaint.setTextAlign(Paint.Align.LEFT);
-            textPaint.setColor(0xFFFFFFFF);
-            drawAutoFitCenteredLine(canvas, "เสียง " + value, rTmp.left + rTmp.width() * 0.055f, rTmp.centerY(),
+            textPaint.setColor(bridge.isMuted() ? MUTED : 0xFFFFFFFF);
+            drawAutoFitCenteredLine(canvas, bridge.isMuted() ? "ปิดเสียง" : "เสียง " + value, rTmp.left + rTmp.width() * 0.055f, rTmp.centerY(),
                     rTmp.width() * 0.33f, h * 0.29f, h * 0.18f);
         }
         drawVolumeButton(canvas, rectIdx + 4, 0xFF2F4568, 0xFFB9D6FF, false);
         drawVolumeButton(canvas, rectIdx + 8, 0xFF7A4A10, 0xFFFFD9A3, true);
+    }
+
+    /** Speaker with a cross; {@code s} is half its height. */
+    private void drawMutedSpeaker(Canvas canvas, float cx, float cy, float s) {
+        float x = cx - s * 0.45f;
+        pathTmp.reset();
+        pathTmp.moveTo(x - s * 0.95f, cy - s * 0.38f);
+        pathTmp.lineTo(x - s * 0.40f, cy - s * 0.38f);
+        pathTmp.lineTo(x + s * 0.30f, cy - s);
+        pathTmp.lineTo(x + s * 0.30f, cy + s);
+        pathTmp.lineTo(x - s * 0.40f, cy + s * 0.38f);
+        pathTmp.lineTo(x - s * 0.95f, cy + s * 0.38f);
+        pathTmp.close();
+        fillPaint.setShader(null);
+        fillPaint.setColor(MUTED);
+        canvas.drawPath(pathTmp, fillPaint);
+        strokePaint.setShader(null);
+        strokePaint.setColor(MUTED);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        strokePaint.setStrokeWidth(s * 0.20f);
+        float l = x + s * 0.80f, r = x + s * 1.60f, d = s * 0.40f;
+        canvas.drawLine(l, cy - d, r, cy + d, strokePaint);
+        canvas.drawLine(l, cy + d, r, cy - d, strokePaint);
     }
 
     private void drawVolumeButton(Canvas canvas, int rectIdx, int bg, int fg, boolean plus) {
@@ -868,13 +913,13 @@ public final class LauncherView extends View {
         fillPaint.setShader(null);
         fillPaint.setColor(tint(TINT_BAR));
         canvas.drawRect(rTmp, fillPaint);
-        if (iState[3] == 1) {
+        if (iState[I_EDITING] == 1) {
             setRect(rTmp, R_DONE_EDIT);
-            drawGlassButton(canvas, rTmp, "เสร็จแล้ว", true, true);
+            drawGlassButton(canvas, rTmp, "เสร็จแล้ว");
         } else {
             for (int i = 0; i < PAGE_COUNT; i++) {
                 setRect(rTmp, R_PAGE_DOTS + i * 4);
-                boolean active = i == iState[0];
+                boolean active = i == iState[I_PAGE];
                 fillPaint.setColor(active ? 0xFFFFFFFF : 0x66FFFFFF);
                 canvas.drawCircle(rTmp.centerX(), rTmp.centerY(), rTmp.height() * (active ? 0.100f : 0.078f), fillPaint);
             }
@@ -919,7 +964,7 @@ public final class LauncherView extends View {
     private void drawMediaCard(Canvas canvas) {
         setRect(rTmp, R_MEDIA_CARD);
         float cardH = rTmp.height();
-        boolean playing = iState[7] == 1;
+        boolean playing = iState[I_PLAYING] == 1;
         drawSmokedGlass(canvas, rTmp, cardRadius(), mediaGlassGrad, 0x34FFFFFF);
         drawMediaHeader(canvas, cardH, playing);
 
@@ -951,17 +996,17 @@ public final class LauncherView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setTypeface(tfRegular);
         textPaint.setColor(0xFFFFFFFF);
-        drawMediaTitle(canvas, strSnap[1], tx, bodyTop + cardH * 0.080f, maxW, cardH);
+        drawMediaTitle(canvas, strSnap[S_TITLE], tx, bodyTop + cardH * 0.080f, maxW, cardH);
         textPaint.setColor(0xD0D2DCE6);
-        drawAutoFitCenteredLine(canvas, strSnap[2], tx, bodyTop + cardH * 0.212f, maxW, cardH * 0.062f, cardH * 0.056f);
+        drawAutoFitCenteredLine(canvas, strSnap[S_ARTIST], tx, bodyTop + cardH * 0.212f, maxW, cardH * 0.062f, cardH * 0.056f);
 
         // Time and bar are hidden when the track has no known length
-        int durSec = Math.max(0, iState[35]);
+        int durSec = Math.max(0, iState[I_MEDIA_LENGTH]);
         if (durSec > 0) {
-            boolean isSeeking = iState[33] == 1;
-            formatTimeSeconds(Math.max(0, iState[34]), false);
+            boolean isSeeking = iState[I_SEEKING] == 1;
+            formatTimeSeconds(iState[I_MEDIA_POS]);
             String time = timeSb.toString();
-            formatTimeSeconds(durSec, false);
+            formatTimeSeconds(durSec);
             time = time + " / " + timeSb;
             textPaint.setColor(isSeeking ? 0xFF52C6F0 : 0xDCDCE6F0);
             drawAutoFitCenteredLine(canvas, time, tx, bodyTop + cardH * 0.308f, maxW, cardH * 0.056f, cardH * 0.050f);
@@ -969,7 +1014,7 @@ public final class LauncherView extends View {
             setRect(rTmp2, R_MEDIA_PROGRESS);
             float barCy = rTmp2.centerY();
             float halfH = Math.max(1.5f, rTmp2.height() * 0.5f);
-            float tipX = rTmp2.left + rTmp2.width() * Math.max(0f, Math.min(1f, fState[2]));
+            float tipX = rTmp2.left + rTmp2.width() * Math.max(0f, Math.min(1f, fState[F_MEDIA_PROGRESS]));
             fillPaint.setShader(null);
             fillPaint.setColor(0x58FFFFFF);
             canvas.drawRoundRect(rTmp2.left, barCy - halfH, rTmp2.right, barCy + halfH, halfH, halfH, fillPaint);
@@ -1002,7 +1047,7 @@ public final class LauncherView extends View {
     }
 
     private void drawMediaHeader(Canvas canvas, float cardH, boolean playing) {
-        String pkg = strSnap[0] == null ? "" : strSnap[0];
+        String pkg = strSnap[S_MEDIA_APP] == null ? "" : strSnap[S_MEDIA_APP];
         setRect(rTmp2, R_MEDIA_OPEN);
         float cy = rTmp2.centerY();
         float openLeft = rTmp2.left;
@@ -1133,7 +1178,6 @@ public final class LauncherView extends View {
         }
     }
 
-
     /** Clock and date on top, weather with its age below. Shown on both pages. */
     private void drawInfoCard(Canvas canvas, int rectIdx) {
         setRect(rTmp, rectIdx);
@@ -1146,7 +1190,7 @@ public final class LauncherView extends View {
 
         // Clock, with weekday and date beside it
         dateTmp.setTime(System.currentTimeMillis());
-        String time = (iState[17] == 1 ? fmtTime24 : fmtTime12).format(dateTmp);
+        String time = (iState[I_CLOCK_24H] == 1 ? fmtTime24 : fmtTime12).format(dateTmp);
         float clockCy = (rTmp.top + sepY) * 0.5f;
         float timeSz = Math.min(h * 0.35f, rTmp.width() * 0.245f);
         textPaint.setTypeface(tfRegular);
@@ -1168,7 +1212,7 @@ public final class LauncherView extends View {
 
         float wh = rTmp.bottom - sepY;
         textPaint.setTextAlign(Paint.Align.LEFT);
-        if (iState[26] != 1) {
+        if (iState[I_HAS_WEATHER] != 1) {
             // Never show a made-up temperature
             textPaint.setColor(0xB8D2DCE6);
             drawAutoFitCenteredLine(canvas, "ยังไม่มีข้อมูลอากาศ", left, sepY + wh * 0.38f, right - left, wh * 0.19f, wh * 0.12f);
@@ -1182,13 +1226,13 @@ public final class LauncherView extends View {
         canvas.save();
         canvas.translate(left + glyphR * 1.05f, rowCy);
         canvas.scale(glyphR / WX_R, glyphR / WX_R);
-        drawWeatherGlyph(canvas, 0f, 0f, WX_R, Math.max(0, Math.min(11, iState[9])), iState[21] == 1, iState[22]);
+        drawWeatherGlyph(canvas, 0f, 0f, WX_R, Math.max(0, Math.min(11, iState[I_WEATHER])), iState[I_IS_DAY] == 1, iState[I_WIND]);
         canvas.restore();
 
         timeSb.setLength(0);
-        timeSb.append(iState[8]).append(iState[18] == 1 ? "°C" : "°F");
+        timeSb.append(iState[I_TEMP]).append(iState[I_CELSIUS] == 1 ? "°C" : "°F");
         String temp = timeSb.toString();
-        float tempX = left + glyphR * 2.5f;
+        float tempX = left + glyphR * 2.8f;
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFFFFFFFF);
         textPaint.setTextSize(Math.min(wh * 0.33f, rTmp.width() * 0.12f));
@@ -1196,7 +1240,7 @@ public final class LauncherView extends View {
         float condX = tempX + textPaint.measureText(temp) + pad * 0.6f;
         textPaint.setTextAlign(Paint.Align.RIGHT);
         textPaint.setColor(0xE0C4DDF0);
-        drawAutoFitCenteredLine(canvas, weatherConditionLabel(iState[9], iState[25]), right, rowCy, right - condX, wh * 0.19f, wh * 0.12f);
+        drawAutoFitCenteredLine(canvas, weatherConditionLabel(iState[I_WEATHER], iState[I_WMO_CODE]), right, rowCy, right - condX, wh * 0.19f, wh * 0.12f);
 
         // Place on the left, age of the data on the right
         float footCy = sepY + wh * 0.80f;
@@ -1207,7 +1251,7 @@ public final class LauncherView extends View {
         float ageW = Math.min((right - left) * 0.6f, textPaint.measureText(age));
         drawAutoFitCenteredLine(canvas, age, right, footCy, ageW + 1f, footSz, footSz * 0.7f);
         textPaint.setTextAlign(Paint.Align.LEFT);
-        drawAutoFitCenteredLine(canvas, strSnap[4], left, footCy, right - left - ageW - pad * 0.6f, footSz, footSz * 0.75f);
+        drawAutoFitCenteredLine(canvas, strSnap[S_PLACE], left, footCy, right - left - ageW - pad * 0.6f, footSz, footSz * 0.75f);
     }
 
     /** When the weather was fetched: "18:10", "เมื่อวาน 18:10" or "25 ธ.ค. 18:10". */
@@ -1221,7 +1265,7 @@ public final class LauncherView extends View {
         day.setTimeInMillis(at);
         int fetched = day.get(java.util.Calendar.YEAR) * 1000 + day.get(java.util.Calendar.DAY_OF_YEAR);
         dateTmp.setTime(at);
-        String time = (iState[17] == 1 ? fmtTime24 : fmtTime12).format(dateTmp);
+        String time = (iState[I_CLOCK_24H] == 1 ? fmtTime24 : fmtTime12).format(dateTmp);
         if (fetched == today) return time;
         return (fetched == yesterday ? "เมื่อวาน" : fmtDate.format(dateTmp)) + " " + time;
     }
@@ -1229,13 +1273,13 @@ public final class LauncherView extends View {
     private void drawSpeedCard(Canvas canvas, int rectIdx) {
         setRect(rTmp, rectIdx);
         drawSmokedGlass(canvas, rTmp, cardRadius(), pageGlassGrad, 0x32FFFFFF);
-        boolean hasFix = iState[14] == 1;
+        boolean hasFix = iState[I_GPS_FIX] == 1;
         float h = rTmp.height();
         textPaint.setTextAlign(Paint.Align.CENTER);
         textPaint.setTypeface(tfRegular);
         textPaint.setColor(hasFix ? 0xFFFFFFFF : 0x80FFFFFF);
         textPaint.setTextSize(Math.min(h * 0.56f, rTmp.width() * 0.36f));
-        canvasDrawCenteredText(canvas, hasFix ? String.valueOf(Math.round(fState[3])) : "--", rTmp.centerX(), rTmp.top + h * 0.42f);
+        canvasDrawCenteredText(canvas, hasFix ? String.valueOf(Math.round(fState[F_SPEED])) : "--", rTmp.centerX(), rTmp.top + h * 0.42f);
         textPaint.setColor(0xB8D2DCE6);
         drawAutoFitCenteredLine(canvas, hasFix ? "กม./ชม." : "รอสัญญาณ GPS", rTmp.centerX(), rTmp.top + h * 0.82f,
                 rTmp.width() * 0.88f, h * 0.145f, h * 0.09f);
@@ -1257,21 +1301,6 @@ public final class LauncherView extends View {
             CharSequence ell = TextUtils.ellipsize(text, textPaint, maxW, TextUtils.TruncateAt.END);
             c.drawText(ell, 0, ell.length(), x, baseY, textPaint);
         }
-    }
-
-    private void drawOutlineCloud(Canvas c, float cx, float cy, float r) {
-        strokePaint.setShader(null);
-        strokePaint.setColor(0xFFAAB2BC);
-        strokePaint.setStrokeWidth(Math.max(1.5f, r * 0.135f));
-        strokePaint.setStrokeCap(Paint.Cap.ROUND);
-        strokePaint.setStrokeJoin(Paint.Join.ROUND);
-        pathTmp.reset();
-        pathTmp.moveTo(cx - r * 0.80f, cy + r * 0.46f);
-        pathTmp.cubicTo(cx - r * 1.24f, cy + r * 0.46f, cx - r * 1.22f, cy - r * 0.24f, cx - r * 0.66f, cy - r * 0.22f);
-        pathTmp.cubicTo(cx - r * 0.50f, cy - r * 0.98f, cx + r * 0.42f, cy - r * 0.96f, cx + r * 0.54f, cy - r * 0.20f);
-        pathTmp.cubicTo(cx + r * 1.14f, cy - r * 0.18f, cx + r * 1.16f, cy + r * 0.46f, cx + r * 0.66f, cy + r * 0.46f);
-        pathTmp.close();
-        c.drawPath(pathTmp, strokePaint);
     }
 
     private void drawPuffyCloud3D(Canvas c, float cx, float cy, float r, Shader fillShader, int fallbackColor, int rimHighlight) {
@@ -1675,7 +1704,7 @@ public final class LauncherView extends View {
     // -------------------------------------------------------------------------
 
     private void drawDock(Canvas canvas) {
-        boolean editMode = iState[3] == 1;
+        boolean editMode = iState[I_EDITING] == 1;
         setRect(rTmp, R_DOCK);
         float dockH = rTmp.height();
         float rad = dockH * 0.155f;
@@ -1695,7 +1724,7 @@ public final class LauncherView extends View {
             strokePaint.setShader(null);
         }
 
-        float rowScroll = fState[8];
+        float rowScroll = fState[F_DOCK_SCROLL];
         drawDockRowDots(canvas, rowScroll);
         float dockLeft = rects[R_DOCK];
         for (int row = 0; row < DOCK_SLOTS / DOCK_COLS; row++) {
@@ -1756,7 +1785,7 @@ public final class LauncherView extends View {
                     }
                 } else if (ownGlyph) {
                     rTmp2.inset(iconSz * 0.2f, iconSz * 0.2f);
-                    drawDockVectorIcon(canvas, rTmp2, i, pkg);
+                    drawBuiltInIcon(canvas, rTmp2, pkg, lbl);
                 } else {
                     String letter = lbl == null || lbl.isEmpty() ? "?" : lbl.substring(0, 1);
                     textPaint.setTypeface(tfRegular);
@@ -1894,14 +1923,6 @@ public final class LauncherView extends View {
         return pkg.startsWith("internal://") || "วิทยุ".equals(homeLabels[slot]) || "เพลง USB".equals(homeLabels[slot]);
     }
 
-    /**
-     * Built-in icons for the launcher's own dock buttons and for the default radio/USB slots.
-     * Returns false for apps the user pinned, so their real icon is drawn.
-     */
-    private boolean drawDockVectorIcon(Canvas c, RectF box, int slot, String pkg) {
-        return drawBuiltInIcon(c, box, pkg, homeLabels[slot]);
-    }
-
     /** The built-in buttons as the picker offers them; same order as build_default_main_row in Rust. */
     private static final String[][] BUILT_IN_BUTTONS = {
             {NativeBridge.INTERNAL_RADIO_PKG, "วิทยุ"},
@@ -1911,7 +1932,7 @@ public final class LauncherView extends View {
             {NativeBridge.INTERNAL_SETTINGS_PKG, "ตั้งค่า"},
     };
 
-    private boolean drawBuiltInIcon(Canvas c, RectF box, String pkg, String lbl) {
+    private void drawBuiltInIcon(Canvas c, RectF box, String pkg, String lbl) {
         if (NativeBridge.INTERNAL_RADIO_PKG.equals(pkg) || "วิทยุ".equals(lbl)) {
             drawRadioIcon(c, box);
         } else if (NativeBridge.INTERNAL_USB_MUSIC_PKG.equals(pkg) || "เพลง USB".equals(lbl)) {
@@ -1922,10 +1943,7 @@ public final class LauncherView extends View {
             drawSoundIcon(c, box);
         } else if (NativeBridge.INTERNAL_SETTINGS_PKG.equals(pkg)) {
             drawSettingsGearIcon(c, box);
-        } else {
-            return false;
         }
-        return true;
     }
 
     private void drawNavArrow(Canvas c, float cx, float cy, float r, int color) {
@@ -2043,7 +2061,7 @@ public final class LauncherView extends View {
     // -------------------------------------------------------------------------
 
     private void drawPage2Drive(Canvas canvas) {
-        boolean hasFix = iState[14] == 1;
+        boolean hasFix = iState[I_GPS_FIX] == 1;
 
         // Empty card behind the live map (MapPane covers it while the page is showing)
         setRect(rTmp, R_MAP_CARD);
@@ -2058,14 +2076,14 @@ public final class LauncherView extends View {
         float h = rTmp.height();
         float pad = rTmp.width() * 0.055f;
         float maxW = rTmp.width() - pad * 2f;
-        float deg = ((fState[4] % 360f) + 360f) % 360f;
+        float deg = ((fState[F_BEARING] % 360f) + 360f) % 360f;
         String heading = hasFix ? COMPASS_DIRS[Math.round(deg / 45f) % 8] + "  " + Math.round(deg) + "°" : "ทิศทาง: รอสัญญาณ GPS";
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(hasFix ? 0xFFFFFFFF : 0xB8D2DCE6);
         drawAutoFitCenteredLine(canvas, heading, rTmp.left + pad, rTmp.top + h * (hasFix ? 0.34f : 0.5f), maxW, h * 0.27f, h * 0.17f);
         if (hasFix) {
             textPaint.setColor(0xA8C4CED8);
-            drawAutoFitCenteredLine(canvas, strSnap[12], rTmp.left + pad, rTmp.top + h * 0.72f, maxW, h * 0.19f, h * 0.12f);
+            drawAutoFitCenteredLine(canvas, strSnap[S_COORDS], rTmp.left + pad, rTmp.top + h * 0.72f, maxW, h * 0.19f, h * 0.12f);
         }
 
         // Map button
@@ -2087,7 +2105,7 @@ public final class LauncherView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         float iconSz = h * 0.50f;
         rTmp2.set(rTmp.left + pad, rTmp.centerY() - iconSz * 0.5f, rTmp.left + pad + iconSz, rTmp.centerY() + iconSz * 0.5f);
-        Bitmap mapIcon = bridge.getAppIcon(strSnap[10]);
+        Bitmap mapIcon = bridge.getAppIcon(strSnap[S_MAP_APP]);
         if (mapIcon != null && !mapIcon.isRecycled()) {
             drawAppIcon(canvas, mapIcon, rTmp2);
         } else {
@@ -2098,7 +2116,7 @@ public final class LauncherView extends View {
         textPaint.setColor(0xFFFFFFFF);
         drawAutoFitCenteredLine(canvas, "เปิดแผนที่", tx, rTmp.top + h * 0.37f, maxW, h * 0.25f, h * 0.15f);
         textPaint.setColor(0xB8D2DCE6);
-        drawAutoFitCenteredLine(canvas, strSnap[11], tx, rTmp.top + h * 0.69f, maxW, h * 0.17f, h * 0.11f);
+        drawAutoFitCenteredLine(canvas, strSnap[S_MAP_NAME], tx, rTmp.top + h * 0.69f, maxW, h * 0.17f, h * 0.11f);
     }
 
     // -------------------------------------------------------------------------
@@ -2106,7 +2124,7 @@ public final class LauncherView extends View {
     // -------------------------------------------------------------------------
 
     private void drawBottomBar(Canvas canvas) {
-        int page = iState[0];
+        int page = iState[I_PAGE];
         float botH = rects[R_BOTTOM_BAR + 3];
 
         // Page dots (active #00BDFF with soft glow, inactive #767E8A)
@@ -2125,9 +2143,9 @@ public final class LauncherView extends View {
             canvas.drawCircle(rTmp.centerX(), rTmp.centerY(), dotR, fillPaint);
         }
 
-        if (iState[3] == 1) {
+        if (iState[I_EDITING] == 1) {
             setRect(rTmp, R_DONE_EDIT);
-            drawGlassButton(canvas, rTmp, "เสร็จแล้ว", true, true);
+            drawGlassButton(canvas, rTmp, "เสร็จแล้ว");
         }
 
         // Thin crisp white chevrons < and > around the page counter
@@ -2184,7 +2202,7 @@ public final class LauncherView extends View {
         String title;
         if (overlayCode == 1) title = "ตั้งค่า";
         else if (overlayCode == 2) title = "แอปทั้งหมด (กดค้างเพื่อปักที่แถบปุ่ม)";
-        else if (overlayCode == 3) title = "เลือกแอปสำหรับปุ่มที่ " + (iState[2] % DOCK_COLS + 1);
+        else if (overlayCode == 3) title = "เลือกแอปสำหรับปุ่มที่ " + (iState[I_PICKER_SLOT] % DOCK_COLS + 1);
         else if (overlayCode == 5) title = "เลือกแอปปรับเสียงของจอ";
         else title = "เลือกแอปแผนที่";
 
@@ -2248,15 +2266,15 @@ public final class LauncherView extends View {
         setRect(rTmp, R_MODAL_CONTENT);
         canvas.save();
         canvas.clipRect(rTmp);
-        canvas.translate(0f, -fState[1]);
+        canvas.translate(0f, -fState[F_OVERLAY_SCROLL]);
         if (overlayCode == 1) drawSettingsContent(canvas, rTmp);
         else drawAppGridContent(canvas, rTmp);
         canvas.restore();
     }
 
     private void drawSettingsContent(Canvas canvas, RectF content) {
-        int bgMode = iState[5];
-        int solidColor = iState[6];
+        int bgMode = iState[I_BG_MODE];
+        int solidColor = iState[I_BG_COLOR];
         float ch = Math.max(320f, content.height());
         float secFontSz = Math.max(12f * sc, ch * 0.027f);
         float secBaseOff = ch * 0.019f;
@@ -2270,49 +2288,99 @@ public final class LauncherView extends View {
                     settingsItems[i * 5 + 1] + settingsItems[i * 5 + 3],
                     settingsItems[i * 5 + 2] + settingsItems[i * 5 + 4]);
 
-            if (id == 100) {
+            String heading = id == 120 ? (isWallpaperSkin() ? "สีการ์ดและแถบล่าง" : "สีพื้นหลังแบบเรียบ") : settingsHeading(id);
+            if (heading != null) {
+                if (id != 205 && id != 203) { // not the first section of its page
+                    strokePaint.setShader(null);
+                    strokePaint.setColor(0x1CFFFFFF);
+                    strokePaint.setStrokeWidth(Math.max(1f, 1.0f * sc));
+                    canvas.drawLine(content.left, rTmp2.top - secDivOff, content.right, rTmp2.top - secDivOff, strokePaint);
+                }
                 textPaint.setTypeface(tfBold);
                 textPaint.setTextAlign(Paint.Align.LEFT);
                 textPaint.setColor(0xB89AB4CC);
                 textPaint.setTextSize(secFontSz);
-                canvas.drawText("พื้นหลัง", content.left, rTmp2.top - secBaseOff, textPaint);
+                canvas.drawText(heading, content.left, rTmp2.top - secBaseOff, textPaint);
                 textPaint.setTypeface(tfRegular);
+            }
+            if (id == 100 && !isWallpaperSkin()) {
                 textPaint.setTextAlign(Paint.Align.RIGHT);
                 textPaint.setColor(0x88B4C2D0);
                 textPaint.setTextSize(secFontSz * 0.90f);
-                canvas.drawText(isWallpaperSkin() ? "แถวบน: พื้นหลัง   แถวล่าง: สีการ์ดและแถบ" : "ค่าเริ่มต้น: ดำสนิท", content.right, rTmp2.top - secBaseOff, textPaint);
-            } else if (id == 205) {
-                strokePaint.setShader(null);
-                strokePaint.setColor(0x1CFFFFFF);
-                strokePaint.setStrokeWidth(Math.max(1f, 1.0f * sc));
-                canvas.drawLine(content.left, rTmp2.top - secDivOff, content.right, rTmp2.top - secDivOff, strokePaint);
-                textPaint.setTypeface(tfBold);
-                textPaint.setTextAlign(Paint.Align.LEFT);
-                textPaint.setColor(0xB89AB4CC);
-                textPaint.setTextSize(secFontSz);
-                canvas.drawText("หน้าตา ฝั่งคนขับ และแอป", content.left, rTmp2.top - secBaseOff, textPaint);
-                textPaint.setTypeface(tfRegular);
-            } else if (id == 300) {
-                strokePaint.setShader(null);
-                strokePaint.setColor(0x1CFFFFFF);
-                strokePaint.setStrokeWidth(Math.max(1f, 1.0f * sc));
-                canvas.drawLine(content.left, rTmp2.top - secDivOff, content.right, rTmp2.top - secDivOff, strokePaint);
-                textPaint.setTypeface(tfBold);
-                textPaint.setTextAlign(Paint.Align.LEFT);
-                textPaint.setColor(0xB89AB4CC);
-                textPaint.setTextSize(secFontSz);
-                canvas.drawText("หน้าจอและระบบ", content.left, rTmp2.top - secBaseOff, textPaint);
-                textPaint.setTypeface(tfRegular);
+                canvas.drawText("ค่าเริ่มต้น: ดำสนิท", content.right, rTmp2.top - secBaseOff, textPaint);
             }
 
             if (id >= 100 && id <= 106) {
                 drawBgThemeTile(canvas, rTmp2, id, bgMode);
             } else if (id >= 120 && id < 126) {
                 drawTintSwatchChip(canvas, rTmp2, id - 120, bgMode, solidColor);
+            } else if (id >= 130 && id < 136) {
+                drawCardClearChip(canvas, rTmp2, (id - 130) * 15);
+            } else if (id == 310 || id == 311) {
+                drawSettingsTab(canvas, rTmp2, id == 310 ? "หน้าตา" : "แอปและระบบ", iState[I_SETTINGS_TAB] == id - 310);
             } else {
                 drawSettingsActionButton(canvas, rTmp2, id);
             }
         }
+    }
+
+    /** Heading above the first control of a section, or null for any other control. */
+    private static String settingsHeading(int id) {
+        switch (id) {
+            case 100: return "พื้นหลัง";
+            case 130: return "ความโปร่งใสของการ์ด";
+            case 205: return "รูปแบบ";
+            case 203: return "แอป เสียง และ Wi-Fi";
+            case 300: return "แถบปุ่มและการแสดงผล";
+            case 301: return "ระบบ";
+            default: return null;
+        }
+    }
+
+    private void drawSettingsTab(Canvas c, RectF r, String label, boolean active) {
+        float rad = r.height() * 0.5f;
+        fillPaint.setShader(null);
+        fillPaint.setColor(active ? ACCENT : 0x18FFFFFF);
+        c.drawRoundRect(r, rad, rad, fillPaint);
+        textPaint.setTypeface(active ? tfBold : tfRegular);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setColor(active ? ON_ACCENT : 0xDCE6EEF6);
+        textPaint.setTextSize(r.height() * 0.40f);
+        canvasDrawCenteredText(c, label, r.centerX(), r.centerY());
+        textPaint.setTypeface(tfRegular);
+    }
+
+    /** A piece of the wallpaper with the card colour on top, as see-through as the choice makes it. */
+    private void drawCardClearChip(Canvas c, RectF r, int percent) {
+        boolean selected = iState[I_CARD_CLEAR] == percent;
+        float rad = r.height() * 0.24f;
+        c.save();
+        pathTmp.reset();
+        pathTmp.addRoundRect(r, rad, rad, Path.Direction.CW);
+        c.clipPath(pathTmp);
+        if (bgBitmap != null && !bgBitmap.isRecycled()) {
+            // Same place in the picture for every chip, so only the card differs
+            int w = bgBitmap.getWidth(), h = bgBitmap.getHeight();
+            int pw = w / 3, ph = Math.min(h / 2, Math.round(pw * r.height() / r.width()));
+            srcTmp.set(pw, h - ph - h / 4, pw * 2, h - h / 4);
+            c.drawBitmap(bgBitmap, srcTmp, r, bmpPaint);
+        } else {
+            c.drawColor(iState[I_BG_COLOR] | 0xFF000000);
+        }
+        c.restore();
+        fillPaint.setShader(null);
+        fillPaint.setColor(seeThrough(cardTints()[TINT_CARD], percent));
+        c.drawRoundRect(r, rad, rad, fillPaint);
+        strokePaint.setShader(null);
+        strokePaint.setColor(selected ? 0xFF38B6FF : 0x40FFFFFF);
+        strokePaint.setStrokeWidth(Math.max(1.1f, (selected ? 2.6f : 1.1f) * sc));
+        c.drawRoundRect(r, rad, rad, strokePaint);
+        textPaint.setTypeface(selected ? tfBold : tfRegular);
+        textPaint.setTextAlign(Paint.Align.CENTER);
+        textPaint.setColor(0xFFFFFFFF);
+        textPaint.setTextSize(r.height() * 0.34f);
+        canvasDrawCenteredText(c, percent == 0 ? "ทึบ" : percent + "%", r.centerX(), r.centerY());
+        textPaint.setTypeface(tfRegular);
     }
 
     private void drawBgThemeTile(Canvas c, RectF r, int id, int activeMode) {
@@ -2401,7 +2469,7 @@ public final class LauncherView extends View {
     private void drawTintSwatchChip(Canvas c, RectF r, int swIdx, int bgMode, int solidColor) {
         int cVal = SOLID_SWATCHES[swIdx];
         boolean pictureSkin = isWallpaperSkin();
-        boolean sel = pictureSkin ? iState[13] == cVal : (bgMode == 5 && solidColor == cVal) || (bgMode == 0 && swIdx == 0);
+        boolean sel = pictureSkin ? iState[I_CARD_COLOR] == cVal : (bgMode == 5 && solidColor == cVal) || (bgMode == 0 && swIdx == 0);
         float rad = r.height() * 0.24f;
 
         fillPaint.setShader(null);
@@ -2442,16 +2510,22 @@ public final class LauncherView extends View {
         float txtSz = Math.min(r.height() * 0.32f, 22f * sc);
 
         // 1. Key-value rows: driver side, app pickers, Wi-Fi
-        if (id == 201 || (id >= 203 && id <= 207)) {
+        if (id == 201 || (id >= 203 && id <= 208)) {
             String key;
             String val;
             switch (id) {
-                case 201: key = "เสียงของจอ"; val = strSnap[9]; break;
-                case 203: key = "แผนที่"; val = strSnap[11]; break;
+                case 201: key = "แอปปรับเสียง"; val = strSnap[S_SOUND_APP]; break;
+                case 203: key = "แอปแผนที่"; val = strSnap[S_MAP_NAME]; break;
                 case 207: key = "ล็อกเสียง"; val = bridge.getLockedVolume() < 0 ? "ปิด" : String.valueOf(bridge.getLockedVolume()); break;
-                case 205: key = "หน้าตา"; val = isWallpaperSkin() ? "รูปพื้นหลัง" : "กระจก"; break;
-                case 204: key = "ฝั่งคนขับ"; val = iState[15] == 1 ? "ขวา" : "ซ้าย"; break;
-                default: key = "Wi-Fi"; val = iState[27] < 0 ? "ปิดอยู่" : (iState[27] == 0 ? "ไม่ได้ต่อ" : "ต่อแล้ว"); break;
+                case 208: {
+                    int n = SlideStore.count(getContext());
+                    key = "สไลด์โชว์";
+                    val = n > 0 ? n + " รูป" : "ทุกรูป";
+                    break;
+                }
+                case 205: key = "แบบหน้าจอ"; val = isWallpaperSkin() ? "รูปพื้นหลัง" : "กระจก"; break;
+                case 204: key = "ฝั่งคนขับ"; val = iState[I_DRIVER_RIGHT] == 1 ? "ขวา" : "ซ้าย"; break;
+                default: key = "Wi-Fi"; val = iState[I_WIFI] < 0 ? "ปิดอยู่" : (iState[I_WIFI] == 0 ? "ไม่ได้ต่อ" : "ต่อแล้ว"); break;
             }
 
             fillPaint.setShader(null);
@@ -2502,12 +2576,12 @@ public final class LauncherView extends View {
             case 300:
                 label = "แก้ไขแถบปุ่ม";
                 timeSb.setLength(0);
-                timeSb.append(iState[30]).append('/').append(DOCK_SLOTS);
+                timeSb.append(iState[I_DOCK_COUNT]).append('/').append(DOCK_SLOTS);
                 badge = timeSb.toString();
                 break;
             case 301: label = "อัปเดตอากาศ"; break;
-            case 302: label = "นาฬิกา"; accent = (iState[17] == 1); badge = accent ? "24 ชม." : "12 ชม."; break;
-            case 303: label = "อุณหภูมิ"; accent = (iState[18] == 1); badge = accent ? "°C" : "°F"; break;
+            case 302: label = "นาฬิกา"; accent = (iState[I_CLOCK_24H] == 1); badge = accent ? "24 ชม." : "12 ชม."; break;
+            case 303: label = "อุณหภูมิ"; accent = (iState[I_CELSIUS] == 1); badge = accent ? "°C" : "°F"; break;
             case 304: label = "ตั้งเป็นหน้า Home หลัก"; break;
             case 305: label = "สิทธิ์อ่านเพลง/นำทาง"; break;
             case 306: label = "ตั้งค่า Android"; break;
@@ -2564,12 +2638,12 @@ public final class LauncherView extends View {
 
     private void drawAppGridContent(Canvas canvas, RectF content) {
         List<SystemBridge.AppEntry> apps = bridge.getInstalledApps();
-        int cols = Math.max(1, iState[28]);
-        int extra = iState[29];
+        int cols = Math.max(1, iState[I_GRID_COLS]);
+        int extra = iState[I_PICKER_EXTRA];
         float cellW = content.width() / cols;
         // Use Rust's exact cell height so touch hit-testing and visuals stay 100% aligned across all screens
-        float cellH = Math.max(40f, fState[7]);
-        float scrollY = fState[1];
+        float cellH = Math.max(40f, fState[F_GRID_CELL_H]);
+        float scrollY = fState[F_OVERLAY_SCROLL];
         int total = apps.size() + extra;
 
         int firstRow = Math.max(0, (int) (scrollY / cellH) - 1);
@@ -2666,7 +2740,7 @@ public final class LauncherView extends View {
     }
 
     String getMapPackage() {
-        return strSnap[10];
+        return strSnap[S_MAP_APP];
     }
 
     void attachLayers(MapPane map, FloatingLayer floating) {
@@ -2677,10 +2751,10 @@ public final class LauncherView extends View {
     /** Keeps the map view and the floating layer in step with the frame state just read from Rust. */
     private void syncLayers() {
         if (mapPane == null) return;
-        float away = 1f - fState[0]; // 0 while Page 2 is fully showing
-        boolean visible = iState[1] == 0 && iState[32] == 0 && Math.abs(away) < 0.98f;
-        mapPane.update(visible, away * (rects[R_VIEWPORT + 2] + 24f * sc), Math.abs(away) < 0.005f, fState[4]);
-        boolean floatingNow = fState[5] > 0f || fState[6] > 0f;
+        float away = 1f - fState[F_PAGE_SCROLL]; // 0 while Page 2 is fully showing
+        boolean visible = iState[I_OVERLAY] == 0 && iState[I_SCREEN_OFF] == 0 && Math.abs(away) < 0.98f;
+        mapPane.update(visible, away * (rects[R_VIEWPORT + 2] + 24f * sc), Math.abs(away) < 0.005f, fState[F_BEARING]);
+        boolean floatingNow = fState[F_TOAST] > 0f || fState[F_VOLUME_BAR] > 0f;
         if (floatingNow || floatingShown) floatingLayer.invalidate();
         floatingShown = floatingNow;
     }
@@ -2700,7 +2774,7 @@ public final class LauncherView extends View {
         textPaint.setTextAlign(Paint.Align.LEFT);
         textPaint.setColor(0xFFFFFFFF);
         textPaint.setTextSize(16f * sc);
-        canvasDrawCenteredText(c, "เสียง " + iState[19], x + 18f * sc, rTmp.centerY());
+        canvasDrawCenteredText(c, "เสียง " + iState[I_VOLUME_PCT], x + 18f * sc, rTmp.centerY());
 
         float bx = x + 92f * sc;
         float bw = w - 112f * sc;
@@ -2708,7 +2782,7 @@ public final class LauncherView extends View {
         fillPaint.setColor(0x36FFFFFF);
         c.drawRect(bx, rTmp.centerY() - barH, bx + bw, rTmp.centerY() + barH, fillPaint);
         fillPaint.setColor(0xFF38B6FF);
-        c.drawRect(bx, rTmp.centerY() - barH, bx + bw * (iState[19] / 100f), rTmp.centerY() + barH, fillPaint);
+        c.drawRect(bx, rTmp.centerY() - barH, bx + bw * (iState[I_VOLUME_PCT] / 100f), rTmp.centerY() + barH, fillPaint);
     }
 
     private void drawToast(Canvas c, String msg, float alpha) {
@@ -2731,17 +2805,13 @@ public final class LauncherView extends View {
         canvasDrawCenteredText(c, msg, cx, by);
     }
 
-    private void drawGlassButton(Canvas c, RectF r, String label, boolean active, boolean primary) {
+    private void drawGlassButton(Canvas c, RectF r, String label) {
         float rad = r.height() * 0.20f;
         fillPaint.setShader(null);
-        if (primary) {
-            fillPaint.setColor(0x3CFFFFFF);
-        } else {
-            fillPaint.setColor(active ? 0x3238B6FF : 0x1EFFFFFF);
-        }
+        fillPaint.setColor(0x3CFFFFFF);
         c.drawRoundRect(r, rad, rad, fillPaint);
 
-        strokePaint.setColor(primary ? 0xC8FFFFFF : (active ? 0xB838B6FF : 0x38FFFFFF));
+        strokePaint.setColor(0xC8FFFFFF);
         strokePaint.setStrokeWidth(Math.max(1.1f, 1.2f * sc));
         c.drawRoundRect(r, rad, rad, strokePaint);
 
@@ -2758,12 +2828,8 @@ public final class LauncherView extends View {
         canvasDrawCenteredText(c, ell.toString(), r.centerX(), r.centerY());
     }
 
-    private void formatTimeSeconds(int totalSec, boolean unknown) {
+    private void formatTimeSeconds(int totalSec) {
         timeSb.setLength(0);
-        if (unknown) {
-            timeSb.append("--:--");
-            return;
-        }
         int s = Math.max(0, totalSec);
         int hrs = s / 3600;
         int mins = (s % 3600) / 60;
@@ -2778,14 +2844,14 @@ public final class LauncherView extends View {
     }
 
     private void canvasDrawCenteredText(Canvas c, String text, float cx, float cy) {
-        Paint.FontMetrics fm = textPaint.getFontMetrics();
-        float baseline = cy - (fm.ascent + fm.descent) * 0.5f;
+        textPaint.getFontMetrics(fmTmp);
+        float baseline = cy - (fmTmp.ascent + fmTmp.descent) * 0.5f;
         c.drawText(text, cx, baseline, textPaint);
     }
 
     /** Left edge of the area beside the rail. */
     private float mainLeft() {
-        return isWallpaperSkin() || iState[15] == 1 ? 0f : rects[R_RAIL + 2];
+        return isWallpaperSkin() || iState[I_DRIVER_RIGHT] == 1 ? 0f : rects[R_RAIL + 2];
     }
 
     private float mainWidth() {

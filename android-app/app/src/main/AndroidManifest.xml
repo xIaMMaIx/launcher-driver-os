@@ -11,10 +11,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-    <!-- Bluetooth status widget (Android 7.1–11 legacy + Android 12+ runtime) -->
+    <!-- Not used directly, but the unit's Bluetooth service may expect it from apps that listen to it -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Package discovery for Android 11+ (API 30+) Home Launcher -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
@@ -36,9 +34,6 @@
         </intent>
         <intent>
             <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.DIAL" />
         </intent>
         <package android:name="com.bt.bc03" />
     </queries>
@@ -80,20 +75,6 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
-        </service>
-
-        <!-- Minimal AccessibilityService used exclusively to trigger Android Recent Apps -->
-        <service
-            android:name=".CarAccessibilityService"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/car_accessibility_service" />
         </service>
     </application>
 </manifest>

@@ -8,13 +8,9 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 
 pub type jboolean = u8;
-pub type jbyte = i8;
-pub type jchar = u16;
-pub type jshort = i16;
 pub type jint = i32;
 pub type jlong = i64;
 pub type jfloat = f32;
-pub type jdouble = f64;
 pub type jsize = jint;
 
 pub type jobject = *mut c_void;
@@ -23,7 +19,6 @@ pub type jstring = jobject;
 pub type jarray = jobject;
 pub type jintArray = jarray;
 pub type jfloatArray = jarray;
-pub type jbyteArray = jarray;
 
 pub const JNI_TRUE: jboolean = 1;
 pub const JNI_FALSE: jboolean = 0;
@@ -324,7 +319,6 @@ pub struct AndroidBitmapInfo {
 }
 
 pub const ANDROID_BITMAP_RESULT_SUCCESS: c_int = 0;
-pub const ANDROID_BITMAP_FORMAT_RGBA_8888: i32 = 1;
 pub const ANDROID_BITMAP_FORMAT_RGB_565: i32 = 4;
 
 #[cfg(target_os = "android")]

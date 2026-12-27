@@ -2,6 +2,4 @@
 <resources>
     <string name="app_name">DriveOS Launcher</string>
     <string name="media_listener_label">DriveOS Now Playing Bridge</string>
-    <string name="accessibility_service_label">DriveOS Recent Apps</string>
-    <string name="accessibility_service_description">Used only to open Android Recent Apps when tapping the sidebar Recent Apps button.</string>
 </resources>

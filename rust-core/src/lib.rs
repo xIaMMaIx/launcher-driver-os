@@ -173,8 +173,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateMedi
     let p = jstring_to_string(env, pkg);
     with_engine(|e| {
         e.media.title = if t.is_empty() { "ยังไม่มีเพลงเล่น".to_string() } else { t };
-        e.media.artist = if a.is_empty() { al.clone() } else { a };
-        e.media.album = al;
+        e.media.artist = if a.is_empty() { al } else { a };
         e.media.package_name = p;
         e.media.is_playing = is_playing != JNI_FALSE;
         let dur = duration_ms.max(0);
@@ -199,7 +198,6 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateWeat
     is_day: jboolean,
     wind_kmh: jint,
     gust_kmh: jint,
-    humidity_pct: jint,
     location: jstring,
     has_data: jboolean,
 ) {
@@ -212,31 +210,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateWeat
             is_day != JNI_FALSE,
             wind_kmh,
             gust_kmh,
-            humidity_pct,
             loc,
             has_data != JNI_FALSE,
-        );
-    });
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeUpdateBluetooth(
-    env: *mut JNIEnv,
-    _class: jclass,
-    enabled: jboolean,
-    connected: jboolean,
-    device_name: jstring,
-    battery_pct: jint,
-    signal_bars: jint,
-) {
-    let name = jstring_to_string(env, device_name);
-    with_engine(|e| {
-        e.update_bluetooth(
-            enabled != JNI_FALSE,
-            connected != JNI_FALSE,
-            name,
-            battery_pct,
-            signal_bars,
         );
     });
 }
@@ -299,55 +274,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativePollAction
     }
 }
 
-/// Fill pre-allocated Java float[] with all current layout rects (0 GC allocations per frame!).
-/// Layout packing order (4 floats per rect: x, y, w, h):
-/// [0..4]    sidebar
-/// [4..36]   sidebar_items[0..8]
-/// [36..40]  top_bar
-/// [40..44]  brand_rect
-/// [44..48]  clock_rect
-/// [48..52]  top_menu_btn
-/// [52..56]  page_viewport
-/// [56..60]  bottom_bar
-/// [60..72]  page_dots[0..3]
-/// [72..76]  done_edit_btn
-/// [76..80]  prev_page_btn
-/// [80..84]  page_counter_rect
-/// [84..88]  next_page_btn
-/// [88..92]  media_card
-/// [92..96]  album_art
-/// [96..100] media_progress
-/// [100..104] media_prev_btn
-/// [104..108] media_play_btn
-/// [108..112] media_next_btn
-/// [112..116] info_date_card
-/// [116..120] info_weather_card
-/// [120..124] info_bt_card
-/// [124..128] info_call_card
-/// [128..132] info_call_btn
-/// [132..136] home_dock_bg
-/// [136..164] home_slots[0..7]
-/// [164..192] home_slot_delete[0..7]
-/// [192..196] eq_header_card
-/// [196..200] eq_launch_btn
-/// [200..204] eq_auto_toggle
-/// [204..208] eq_pick_btn
-/// [208..212] eq_panel_card
-/// [212..236] eq_presets[0..6]
-/// [236..256] eq_sliders[0..5]
-/// [256..260] eq_bass_slider
-/// [260..264] eq_virt_slider
-/// [264..268] map_hero_card
-/// [268..272] map_speedo_area
-/// [272..276] map_launch_btn
-/// [276..280] map_pick_btn
-/// [280..284] map_auto_toggle
-/// [284..288] page3_dock_bg
-/// [288..316] page3_slots[0..7]
-/// [316..344] page3_slot_delete[0..7]
-/// [344..348] modal_panel
-/// [348..352] modal_close_btn
-/// [352..356] modal_content
+/// Fills a Java float[] with the layout rects, 4 floats each (x, y, w, h).
+/// The order below is mirrored by the R_* constants in LauncherView.java.
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutRects(
     env: *mut JNIEnv,
@@ -356,7 +284,6 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ) -> jint {
     let buf = with_engine(|e| {
         let l = &e.layout;
-        // Order is mirrored by the R_* constants in LauncherView.java
         let mut v = Vec::with_capacity(220);
         push_rect(&mut v, l.sidebar); // 0
         l.sidebar_items.iter().for_each(|r| push_rect(&mut v, *r)); // 4..20
@@ -402,46 +329,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
     write_float_array(env, out_arr, &buf)
 }
 
-/// Fill pre-allocated Java float[] and int[] with frame snapshot (zero allocations per frame!).
-/// out_floats (16):
-///   [0] scroll_x (0.0..1.0)
-///   [1] overlay_scroll_y
-///   [2] media_progress (0.0..1.0)
-///   [3] gps_speed_kmh
-///   [4] gps_bearing_deg
-///   [5] toast_timer
-///   [6] volume_osd_timer
-///   [7] app_grid_cell_height
-///   [8] dock row scroll (0.0 = shortcuts, 1.0 = main buttons)
-/// out_ints (36):
-///   [0] target_page (0..1)
-///   [1] overlay_code (0=None, 1=Settings, 2=AppDrawer, 3=PickerHome, 4=unused, 5=PickerDsp, 6=PickerMap)
-///   [2] picker_slot_index (-1 if N/A)
-///   [3] edit_mode (0/1)
-///   [4] pressed_sidebar (-1..3)
-///   [5] bg_mode (0..6)
-///   [6] bg_solid_color (ARGB)
-///   [7] media_is_playing (0/1)
-///   [8] display_temp
-///   [9] weather_cond_code
-///   [10] bt_enabled (0/1)
-///   [11] bt_connected (0/1)
-///   [12] bt_battery_pct (-1..100)
-///   [13] card_color (ARGB swatch, picture skin only)
-///   [14] gps_has_fix (0/1)
-///   [15] driver_right (0/1)
-///   [16] wallpaper_skin (0/1)
-///   [17] use_24h (0/1)
-///   [18] use_celsius (0/1)
-///   [19] volume_pct (0..100)
-///   [20] layout_rev (changes when nativeGetLayoutRects must be read again)
-///   [21] weather is_day, [22] wind_kmh, [23] humidity_pct, [24] feels_like, [25] wmo_code, [26] has_data
-///   [27] wifi_level (-1..4)
-///   [28] app_grid_cols
-///   [29] picker_extra_count
-///   [30] home_slot_count (0..12)
-///   [31] bt_signal_bars (-1..4)
-///   [32] screen_off, [33] media_seeking, [34] media position (s), [35] media duration (s)
+/// Fills Java arrays with the numbers needed to draw a frame.
+/// The order below is mirrored by the F_* and I_* constants in LauncherView.java.
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameState(
     env: *mut JNIEnv,
@@ -459,7 +348,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             e.toast_timer,
             e.volume_osd_timer,
             e.app_grid_cell_height(),
-            e.dock_pager.scroll_x,
+            e.dock_pager.scroll_x, // 0.0 = shortcuts, 1.0 = main buttons
         ];
         let (ov_code, picker_slot) = match e.overlay {
             Overlay::None => (0, -1),
@@ -479,41 +368,37 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
         };
         let i = [
             e.pager.target_page as i32,
-            ov_code,
+            ov_code, // 0 none, 1 settings, 2 all apps, 3 dock button picker, 5 sound app picker, 6 map app picker
             picker_slot,
-            if e.edit_mode { 1 } else { 0 },
+            e.edit_mode as i32,
             e.pressed_sidebar,
             e.config.bg_mode as i32,
             e.config.bg_solid_color as i32,
-            if e.media.is_playing { 1 } else { 0 },
+            e.media.is_playing as i32,
             e.display_temp(),
             e.weather.condition_code,
-            if e.bluetooth.enabled { 1 } else { 0 },
-            if e.bluetooth.connected { 1 } else { 0 },
-            e.bluetooth.battery_pct,
             e.config.card_color as i32,
-            if e.gps.has_fix { 1 } else { 0 },
-            if e.config.driver_right { 1 } else { 0 },
-            if e.config.wallpaper_skin { 1 } else { 0 },
-            if e.config.use_24h { 1 } else { 0 },
-            if e.config.use_celsius { 1 } else { 0 },
+            e.gps.has_fix as i32,
+            e.config.driver_right as i32,
+            e.config.wallpaper_skin as i32,
+            e.config.use_24h as i32,
+            e.config.use_celsius as i32,
             e.volume_pct,
-            e.layout_rev,
-            if e.weather.is_day { 1 } else { 0 },
+            e.layout_rev, // changes when nativeGetLayoutRects must be read again
+            e.weather.is_day as i32,
             e.weather.wind_kmh,
-            e.weather.humidity_pct,
-            e.display_feels_like(),
             e.weather.wmo_code,
-            if e.weather.has_data { 1 } else { 0 },
-            e.wifi.level,
+            e.weather.has_data as i32,
+            e.wifi_level, // -1 off, 0 not connected, 1..=4
             e.app_grid_cols() as i32,
             e.picker_extra_count() as i32,
             e.config.home_slot_count() as i32,
-            e.bluetooth.signal_bars,
-            if e.screen_off { 1 } else { 0 },
-            if e.is_media_seeking() { 1 } else { 0 },
+            e.screen_off as i32,
+            e.is_media_seeking() as i32,
             pos_sec,
             dur_sec,
+            e.config.card_clear,
+            e.settings_tab,
         ];
         (f, i)
     });
@@ -543,23 +428,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetSetting
     write_float_array(env, out_arr, &data)
 }
 
-/// Returns dynamic text snapshot separated by '\n' so Java never makes 20 separate JNI string calls.
-/// Lines:
-///   0: media_package
-///   1: media_title
-///   2: media_artist
-///   3: media_album
-///   4: weather_location
-///   5: bt_device_name
-///   6: unused
-///   7: bg_image_path
-///   8: dsp_package
-///   9: dsp_label
-///  10: map_package
-///  11: map_label
-///  12: gps_coords
-///  13: toast_msg
-///  14..24: home_slots[0..10], shortcut row then main row ("pkg\tlabel" or "")
+/// All texts for the screen in one string, one per line, then one "pkg\tlabel" line per dock slot.
+/// The order below is mirrored by the S_* constants in LauncherView.java.
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStringsSnapshot(
     env: *mut JNIEnv,
@@ -575,12 +445,8 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStrings
         push(&mut out, &e.media.package_name);
         push(&mut out, &e.media.title);
         push(&mut out, &e.media.artist);
-        push(&mut out, &e.media.album);
         push(&mut out, &e.weather.location);
-        push(&mut out, &e.bluetooth.device_name);
-        push(&mut out, "");
         push(&mut out, &e.config.bg_image_path);
-        push(&mut out, &e.config.dsp_package);
         push(
             &mut out,
             if e.config.dsp_label.is_empty() {
@@ -614,21 +480,22 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetStrings
     string_to_jstring(env, &s)
 }
 
-/// Directly render the active background theme into an Android Bitmap's native pixel buffer
-/// using `libjnigraphics` (zero Java array copies, zero GC allocations!).
+/// Draws a background theme into the pixels of an RGB_565 Android bitmap.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeRenderBackground(
     env: *mut JNIEnv,
     _class: jclass,
     bitmap: jobject,
-    mode_override: jint,
+    mode: jint,
 ) -> jboolean {
     if env.is_null() || bitmap.is_null() {
         return JNI_FALSE;
     }
     let mut info = AndroidBitmapInfo::default();
-    if AndroidBitmap_getInfo(env, bitmap, &mut info) != ANDROID_BITMAP_RESULT_SUCCESS {
+    if AndroidBitmap_getInfo(env, bitmap, &mut info) != ANDROID_BITMAP_RESULT_SUCCESS
+        || info.format != ANDROID_BITMAP_FORMAT_RGB_565
+    {
         return JNI_FALSE;
     }
     let mut pixels: *mut std::os::raw::c_void = std::ptr::null_mut();
@@ -638,23 +505,10 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeRenderBack
         return JNI_FALSE;
     }
 
-    let (mode, solid) = with_engine(|e| {
-        let m = if mode_override >= 0 {
-            BgMode::from_i32(mode_override)
-        } else {
-            e.config.bg_mode
-        };
-        (m, e.config.bg_solid_color)
-    });
-
     let total_bytes = (info.stride as usize) * (info.height as usize);
     let slice = std::slice::from_raw_parts_mut(pixels as *mut u8, total_bytes);
 
-    if info.format == ANDROID_BITMAP_FORMAT_RGB_565 {
-        bg_render::render_bg_rgb565(slice, info.width, info.height, info.stride, mode, solid);
-    } else if info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 {
-        bg_render::render_bg_rgba8888(slice, info.width, info.height, info.stride, mode, solid);
-    }
+    bg_render::render_bg_rgb565(slice, info.width, info.height, info.stride, BgMode::from_i32(mode));
 
     AndroidBitmap_unlockPixels(env, bitmap);
     JNI_TRUE
@@ -682,6 +536,11 @@ mod tests {
     }
 
     fn tap_setting(engine: &mut LauncherEngine, id: i32) {
+        if !engine.compute_settings_layout().0.iter().any(|i| i.id == id) {
+            let other = if engine.settings_tab == 0 { state::settings_id::TAB_SYSTEM } else { state::settings_id::TAB_LOOK };
+            let tab = engine.compute_settings_layout().0.iter().find(|i| i.id == other).unwrap().rect;
+            tap(engine, tab);
+        }
         let (items, _) = engine.compute_settings_layout();
         let mut r = items.iter().find(|i| i.id == id).expect("setting not in layout").rect;
         r.y -= engine.overlay_scroll.scroll_y;
@@ -814,6 +673,8 @@ mod tests {
         tap_setting(&mut engine, state::settings_id::VOLUME_LOCK);
         assert_eq!(engine.pop_action().unwrap().kind, k::EDIT_VOLUME_LOCK);
         assert_eq!(engine.overlay, Overlay::Settings, "the settings stay open to show the new value");
+        tap_setting(&mut engine, state::settings_id::SLIDESHOW);
+        assert_eq!(engine.pop_action().unwrap().kind, k::EDIT_SLIDESHOW);
         tap_setting(&mut engine, state::settings_id::SKIN);
         assert!(engine.config.wallpaper_skin);
         assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
@@ -823,10 +684,26 @@ mod tests {
         tap_setting(&mut engine, state::settings_id::SWATCH_BASE + 1);
         while engine.pop_action().is_some() {}
         assert_eq!(engine.config.bg_mode, BgMode::CustomImage, "a swatch keeps the picture");
+        tap_setting(&mut engine, state::settings_id::CARD_CLEAR_BASE + 3);
+        assert_eq!(engine.config.card_clear, 45);
+
+        // Swiping sideways turns the settings page, once per swipe, and stops at the ends
+        let mc = engine.layout.modal_content;
+        for (dx, tab) in [(-200.0, 1), (-200.0, 1), (200.0, 0)] {
+            engine.on_touch(0, mc.cx(), mc.cy(), 100);
+            engine.on_touch(1, mc.cx() + dx * 0.5, mc.cy(), 140);
+            engine.on_touch(1, mc.cx() + dx, mc.cy(), 180);
+            engine.on_touch(2, mc.cx() + dx, mc.cy(), 200);
+            assert_eq!(engine.settings_tab, tab);
+            assert_eq!(engine.overlay, Overlay::Settings);
+            assert!(engine.pop_action().is_none(), "a swipe presses nothing");
+        }
         let saved = LauncherConfig::deserialize(&engine.config.serialize());
         assert!(saved.wallpaper_skin);
         assert_eq!(saved.bg_image_path, "/p.jpg");
         assert_eq!(saved.card_color, state::SOLID_COLOR_SWATCHES[1]);
+        assert_eq!(saved.card_clear, 45);
+        assert_eq!(LauncherConfig::deserialize("card_clear=400\n").card_clear, 75, "cards never vanish");
         assert_eq!(saved.other_bg.mode, BgMode::CarbonFiber);
         engine.overlay = Overlay::None;
 
@@ -1154,18 +1031,26 @@ mod tests {
     }
 
     #[test]
-    fn test_bg_renderer_pure_black_and_beams() {
-        let mut rgba = vec![42u8; 64 * 32 * 4];
-        bg_render::render_bg_rgba8888(&mut rgba, 64, 32, 64 * 4, BgMode::PureBlack, 0xFF000000);
-        assert_eq!(rgba[0], 0);
-        assert_eq!(rgba[1], 0);
-        assert_eq!(rgba[2], 0);
-        assert_eq!(rgba[3], 255);
-
-        bg_render::render_bg_rgba8888(&mut rgba, 64, 32, 64 * 4, BgMode::MidnightBlue, 0);
-        // Should have visible blue channel luminosity
-        let max_b = rgba.chunks_exact(4).map(|p| p[2]).max().unwrap_or(0);
-        assert!(max_b > 80);
+    fn test_bg_renderer_themes() {
+        let (w, h, stride) = (64u32, 32u32, 64 * 2 + 4);
+        let draw = |mode| {
+            let mut buf = vec![42u8; (stride * h) as usize];
+            bg_render::render_bg_rgb565(&mut buf, w, h, stride, mode);
+            buf
+        };
+        let pixels = |buf: &[u8]| -> Vec<u16> {
+            buf.chunks_exact(stride as usize)
+                .flat_map(|row| row[..w as usize * 2].chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])))
+                .collect()
+        };
+        assert!(pixels(&draw(BgMode::PureBlack)).iter().all(|&p| p == 0));
+        for mode in [BgMode::MidnightBlue, BgMode::CarbonFiber, BgMode::CrimsonSport, BgMode::EmeraldNight] {
+            let buf = draw(mode);
+            assert!(pixels(&buf).iter().any(|&p| p != 0), "{mode:?} is not empty");
+            assert!(buf.chunks_exact(stride as usize).all(|row| row[128..] == [42; 4]), "{mode:?} stays inside its rows");
+        }
+        let blue = pixels(&draw(BgMode::MidnightBlue)).iter().map(|p| p & 0x1F).max().unwrap();
+        assert!(blue > 10, "visible blue glow");
     }
 
     #[test]
@@ -1220,7 +1105,6 @@ mod tests {
             tap(&mut engine, r);
             assert_eq!(engine.pop_action().unwrap().kind, kind);
         }
-
     }
 
     #[test]
@@ -1468,91 +1352,39 @@ mod tests {
             (2000.0, 1200.0, 2.0),
             (2400.0, 1080.0, 2.5),
         ] {
-            let mut engine = LauncherEngine::new(String::new());
-            engine.resize(w, h, d);
-            let c = engine.layout.modal_content;
-            let (items, total_h) = engine.compute_settings_layout();
-            assert_eq!(items.len(), 26, "{}x{}: expected 26 settings controls", w, h);
+            for (skin, tab, count) in [(false, 0, 16), (true, 0, 22), (false, 1, 15), (true, 1, 15)] {
+                let mut engine = LauncherEngine::new(String::new());
+                engine.config.wallpaper_skin = skin;
+                engine.settings_tab = tab;
+                engine.resize(w, h, d);
+                let c = engine.layout.modal_content;
+                let (items, total_h) = engine.compute_settings_layout();
+                let at = format!("{}x{} skin {} tab {}", w, h, skin, tab);
+                assert_eq!(items.len(), count, "{}", at);
+                assert!(total_h <= c.h * 1.02, "{}: does not fit without scrolling", at);
+                assert!(total_h >= c.h * 0.65, "{}: too empty", at);
 
-            // Must fill modal_content cleanly (~88%-100% of modal height) with zero giant bottom dead void!
-            let fill_ratio = total_h / c.h;
-            assert!(
-                (0.88..=1.02).contains(&fill_ratio),
-                "{}x{}: settings fill_ratio={} should fill modal cleanly (total_h={}, c.h={})",
-                w,
-                h,
-                fill_ratio,
-                total_h,
-                c.h
-            );
+                for (i, a) in items.iter().map(|i| i.rect).enumerate() {
+                    assert!(a.h >= c.h * 0.10, "{}: item {} too low to hit", at, items[i].id);
+                    assert!(a.x >= c.x - 0.5 && a.right() <= c.right() + 0.5);
+                    for (j, b) in items.iter().map(|i| i.rect).enumerate().skip(i + 1) {
+                        let overlap = a.x < b.right() - 0.5
+                            && a.right() > b.x + 0.5
+                            && a.y < b.bottom() - 0.5
+                            && a.bottom() > b.y + 0.5;
+                        assert!(!overlap, "{}: settings items {} and {} overlap", at, items[i].id, items[j].id);
+                    }
+                }
 
-            // Generous clearance above Section 1, Section 2, and Section 3 for section headers (zero overlap!)
-            let bg0 = items.iter().find(|i| i.id == state::settings_id::BG_BLACK).unwrap().rect;
-            let sw0 = items.iter().find(|i| i.id == state::settings_id::SWATCH_BASE).unwrap().rect;
-            let side = items.iter().find(|i| i.id == state::settings_id::DRIVER_SIDE).unwrap().rect;
-            let wifi = items.iter().find(|i| i.id == state::settings_id::WIFI_SETTINGS).unwrap().rect;
-            let edit_home = items.iter().find(|i| i.id == state::settings_id::EDIT_HOME_GRID).unwrap().rect;
-
-            assert!(bg0.y - c.y >= c.h * 0.05, "{}x{}: section 1 header gap too tight", w, h);
-            assert!(side.y - sw0.bottom() >= c.h * 0.075, "{}x{}: section 2 header gap too tight", w, h);
-            assert!(edit_home.y - wifi.bottom() >= c.h * 0.075, "{}x{}: section 3 header gap too tight", w, h);
-            assert!(bg0.h >= c.h * 0.16, "{}x{}: theme card height {} crushed on high-res", w, h, bg0.h);
-            assert!(side.h >= c.h * 0.085, "{}x{}: action row height {} crushed on high-res", w, h, side.h);
-
-            // Pairwise zero-overlap check across all controls
-            for i in 0..items.len() {
-                let a = items[i].rect;
-                assert!(a.x >= c.x - 0.5 && a.right() <= c.right() + 0.5);
-                for j in (i + 1)..items.len() {
-                    let b = items[j].rect;
-                    let overlap = a.x < b.right() - 0.5
-                        && a.right() > b.x + 0.5
-                        && a.y < b.bottom() - 0.5
-                        && a.bottom() > b.y + 0.5;
-                    assert!(!overlap, "{}x{}: settings items {} and {} overlap", w, h, items[i].id, items[j].id);
+                // Room for the heading above each section
+                for id in [100, 120, 130, 205, 203, 300, 301] {
+                    if let Some(first) = items.iter().find(|i| i.id == id) {
+                        let above = items.iter().filter(|i| i.rect.bottom() <= first.rect.y).map(|i| i.rect.bottom()).fold(0.0, f32::max);
+                        assert!(first.rect.y - above >= c.h * 0.075, "{}: no room for the heading of {}", at, id);
+                    }
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_bluetooth_telemetry_real_battery_and_signal_state() {
-        let mut engine = LauncherEngine::new(String::new());
-        // Default disconnected -> unknown (-1) for both battery and signal
-        assert!(!engine.bluetooth.connected);
-        assert_eq!(engine.bluetooth.battery_pct, -1);
-        assert_eq!(engine.bluetooth.signal_bars, -1);
-
-        // Connected device reporting 85% battery and 3/4 signal bars
-        engine.update_bluetooth(true, true, "Tronsmart Bang".to_string(), 85, 3);
-        assert!(engine.bluetooth.connected);
-        assert_eq!(engine.bluetooth.device_name, "Tronsmart Bang");
-        assert_eq!(engine.bluetooth.battery_pct, 85);
-        assert_eq!(engine.bluetooth.signal_bars, 3);
-
-        // Out-of-range positive values clamp cleanly to [0..100] and [0..4]
-        engine.update_bluetooth(true, true, "Pixel Phone".to_string(), 140, 9);
-        assert_eq!(engine.bluetooth.battery_pct, 100);
-        assert_eq!(engine.bluetooth.signal_bars, 4);
-
-        // Unknown telemetry (-1) stays -1 (never faked!)
-        engine.update_bluetooth(true, true, "Classic BT".to_string(), -1, -1);
-        assert_eq!(engine.bluetooth.battery_pct, -1);
-        assert_eq!(engine.bluetooth.signal_bars, -1);
-
-        // Disconnecting clears stale battery & signal back to -1
-        engine.update_bluetooth(true, false, String::new(), 85, 4);
-        assert!(!engine.bluetooth.connected);
-        assert_eq!(engine.bluetooth.device_name, "Not Connected");
-        assert_eq!(engine.bluetooth.battery_pct, -1);
-        assert_eq!(engine.bluetooth.signal_bars, -1);
-
-        // Bluetooth disabled clears connected + telemetry
-        engine.update_bluetooth(false, true, String::new(), 90, 4);
-        assert!(!engine.bluetooth.connected);
-        assert_eq!(engine.bluetooth.device_name, "Bluetooth Off");
-        assert_eq!(engine.bluetooth.battery_pct, -1);
-        assert_eq!(engine.bluetooth.signal_bars, -1);
     }
 
     #[test]
@@ -1563,22 +1395,16 @@ mod tests {
 
         // Wi-Fi state transitions: OFF (-1), ON/Disconnected (0), Connected (1..=4 clamped)
         engine.update_wifi(false, true, 4);
-        assert!(!engine.wifi.enabled);
-        assert!(!engine.wifi.connected);
-        assert_eq!(engine.wifi.level, -1);
+        assert_eq!(engine.wifi_level, -1);
 
         engine.update_wifi(true, false, 3);
-        assert!(engine.wifi.enabled);
-        assert!(!engine.wifi.connected);
-        assert_eq!(engine.wifi.level, 0);
+        assert_eq!(engine.wifi_level, 0);
 
         engine.update_wifi(true, true, 3);
-        assert!(engine.wifi.enabled);
-        assert!(engine.wifi.connected);
-        assert_eq!(engine.wifi.level, 3);
+        assert_eq!(engine.wifi_level, 3);
 
         engine.update_wifi(true, true, 9);
-        assert_eq!(engine.wifi.level, 4);
+        assert_eq!(engine.wifi_level, 4);
 
         // The Wi-Fi rail icon is gone: Settings opens Android's Wi-Fi page
         engine.open_overlay(Overlay::Settings);
@@ -1592,62 +1418,58 @@ mod tests {
         let mut engine = LauncherEngine::new(String::new());
 
         // Clear daytime mild -> CLEAR_DAY (0)
-        engine.update_weather(27, 28, 0, true, 10, 15, 55, "Bangkok".to_string(), true);
+        engine.update_weather(27, 28, 0, true, 10, 15, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::CLEAR_DAY);
         assert!(engine.weather.is_day);
         assert_eq!(engine.weather.wind_kmh, 10);
-        assert_eq!(engine.weather.humidity_pct, 55);
-        assert_eq!(engine.display_feels_like(), 28);
 
         // Clear night mild (like 20C at 21:36) -> CLEAR_NIGHT (1)
-        engine.update_weather(20, 20, 0, false, 6, 10, 68, "Tambon Han Huai Sai".to_string(), true);
+        engine.update_weather(20, 20, 0, false, 6, 10, "Tambon Han Huai Sai".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::CLEAR_NIGHT);
         assert!(!engine.weather.is_day);
 
         // Hot / heatwave (36C sunny or feels like 38C) -> HOT (9)
-        engine.update_weather(36, 40, 0, true, 12, 18, 60, "Bangkok".to_string(), true);
+        engine.update_weather(36, 40, 0, true, 12, 18, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::HOT);
 
         // Cold / chilly (14C clear) -> COLD (10)
-        engine.update_weather(14, 13, 0, true, 8, 12, 50, "Chiang Mai".to_string(), true);
+        engine.update_weather(14, 13, 0, true, 8, 12, "Chiang Mai".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::COLD);
 
         // Strong wind / gale (34 km/h or gusts 48 km/h) -> WINDY (11)
-        engine.update_weather(29, 29, 2, true, 34, 48, 62, "Phuket".to_string(), true);
+        engine.update_weather(29, 29, 2, true, 34, 48, "Phuket".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::WINDY);
 
         // Fog / Mist (WMO 45) -> FOG (4)
-        engine.update_weather(22, 22, 45, true, 5, 8, 92, "Mae Hong Son".to_string(), true);
+        engine.update_weather(22, 22, 45, true, 5, 8, "Mae Hong Son".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::FOG);
 
         // Drizzle (WMO 53) -> DRIZZLE (5)
-        engine.update_weather(25, 25, 53, true, 14, 20, 86, "Pattaya".to_string(), true);
+        engine.update_weather(25, 25, 53, true, 14, 20, "Pattaya".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::DRIZZLE);
 
         // Rain / heavy showers (WMO 65) -> RAIN (6), preserving wind speed for slanting drops
-        engine.update_weather(26, 27, 65, true, 26, 38, 90, "Bangkok".to_string(), true);
+        engine.update_weather(26, 27, 65, true, 26, 38, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::RAIN);
         assert_eq!(engine.weather.wind_kmh, 26);
 
         // Thunderstorm / lightning (WMO 95, 99) always takes highest priority -> THUNDERSTORM (7)
-        engine.update_weather(35, 39, 95, false, 45, 70, 95, "Bangkok".to_string(), true);
+        engine.update_weather(35, 39, 95, false, 45, 70, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::THUNDERSTORM);
 
         // Snow / ice (WMO 73) -> SNOW (8)
-        engine.update_weather(-2, -6, 73, true, 16, 22, 80, "Sapporo".to_string(), true);
+        engine.update_weather(-2, -6, 73, true, 16, 22, "Sapporo".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::SNOW);
 
         // Partly Cloudy (WMO 2) and Overcast (WMO 3)
-        engine.update_weather(25, 25, 2, true, 10, 14, 60, "Bangkok".to_string(), true);
+        engine.update_weather(25, 25, 2, true, 10, 14, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::PARTLY_CLOUDY);
-        engine.update_weather(25, 25, 3, true, 10, 14, 65, "Bangkok".to_string(), true);
+        engine.update_weather(25, 25, 3, true, 10, 14, "Bangkok".to_string(), true);
         assert_eq!(engine.weather.condition_code, state::weather_cond::OVERCAST);
 
-        // Fahrenheit unit conversion applies to both temp and feels_like
+        // Fahrenheit unit conversion applies to the shown temperature
         engine.config.use_celsius = false;
-        engine.update_weather(30, 35, 0, true, 8, 12, 50, "Bangkok".to_string(), true);
+        engine.update_weather(30, 35, 0, true, 8, 12, "Bangkok".to_string(), true);
         assert_eq!(engine.display_temp(), 86);
-        assert_eq!(engine.display_feels_like(), 95);
     }
-
 }
