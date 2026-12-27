@@ -427,7 +427,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetLayoutR
 ///   [10] bt_enabled (0/1)
 ///   [11] bt_connected (0/1)
 ///   [12] bt_battery_pct (-1..100)
-///   [13] unused (0)
+///   [13] card_color (ARGB swatch, picture skin only)
 ///   [14] gps_has_fix (0/1)
 ///   [15] driver_right (0/1)
 ///   [16] wallpaper_skin (0/1)
@@ -491,7 +491,7 @@ pub unsafe extern "C" fn Java_com_rustcar_launcher_NativeBridge_nativeGetFrameSt
             if e.bluetooth.enabled { 1 } else { 0 },
             if e.bluetooth.connected { 1 } else { 0 },
             e.bluetooth.battery_pct,
-            0,
+            e.config.card_color as i32,
             if e.gps.has_fix { 1 } else { 0 },
             if e.config.driver_right { 1 } else { 0 },
             if e.config.wallpaper_skin { 1 } else { 0 },
@@ -816,10 +816,14 @@ mod tests {
         assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
         assert_eq!(engine.pop_action().unwrap().kind, k::USE_BUILTIN_WALLPAPER, "no picture chosen yet");
         engine.set_custom_bg_image("/p.jpg".into());
+        engine.open_overlay(Overlay::Settings);
+        tap_setting(&mut engine, state::settings_id::SWATCH_BASE + 1);
         while engine.pop_action().is_some() {}
+        assert_eq!(engine.config.bg_mode, BgMode::CustomImage, "a swatch keeps the picture");
         let saved = LauncherConfig::deserialize(&engine.config.serialize());
         assert!(saved.wallpaper_skin);
         assert_eq!(saved.bg_image_path, "/p.jpg");
+        assert_eq!(saved.card_color, state::SOLID_COLOR_SWATCHES[1]);
         assert_eq!(saved.other_bg.mode, BgMode::CarbonFiber);
         engine.overlay = Overlay::None;
 
@@ -865,6 +869,9 @@ mod tests {
         assert_eq!(engine.config.bg_mode, BgMode::CarbonFiber);
         assert!(!engine.layout.volume.card.contains(640.0, 400.0));
         assert_eq!(engine.pop_action().unwrap().kind, k::REBUILD_BG);
+        tap_setting(&mut engine, state::settings_id::SWATCH_BASE + 3);
+        assert_eq!(engine.config.bg_mode, BgMode::SolidColor, "the glass skin still colours its background");
+        assert_eq!(engine.config.card_color, state::SOLID_COLOR_SWATCHES[1]);
     }
 
     #[test]
@@ -1025,10 +1032,30 @@ mod tests {
         engine.config = cfg;
         engine.set_installed_apps(vec![]);
         engine.config.home_slots[2] = Some(AppSlot::new("com.my.app", "Mine"));
+        engine.config.home_slots[DOCK_COLS + 5] = Some(AppSlot::new("com.my.sixth", "Sixth"));
         engine.open_overlay(Overlay::Settings);
         tap_setting(&mut engine, state::settings_id::RESET_GRIDS);
+        assert_eq!(engine.config.home_slots[DOCK_COLS + 5].as_ref().unwrap().package_name, "com.my.sixth");
         assert_eq!(engine.config.home_slots[2].as_ref().unwrap().package_name, "com.my.app");
         assert_eq!(engine.config.home_slots[DOCK_COLS].as_ref().unwrap().package_name, "internal://radio");
+    }
+
+    #[test]
+    fn test_deleted_built_in_buttons_can_be_picked_again() {
+        let mut engine = LauncherEngine::new(String::new());
+        engine.resize(1280.0, 800.0, 1.0);
+        engine.set_installed_apps(vec![app("com.nwd.radio", "Radio")]);
+        let want = ["com.nwd.radio", "internal://usb_music", "internal://map", "internal://sound", "internal://settings"];
+        for (i, pkg) in want.iter().enumerate() {
+            let slot = DOCK_COLS + i;
+            engine.config.home_slots[slot] = None;
+            engine.open_overlay(Overlay::AppPicker(PickerTarget::HomeSlot(slot)));
+            let (c, cols) = (engine.layout.modal_content, engine.app_grid_cols());
+            let (cw, ch, idx) = (c.w / cols as f32, engine.app_grid_cell_height(), i + 1);
+            tap(&mut engine, Rect::new(c.x + cw * (idx % cols) as f32, c.y + ch * (idx / cols) as f32, cw, ch));
+            assert_eq!(engine.config.home_slots[slot].as_ref().unwrap().package_name, *pkg);
+            assert_eq!(engine.overlay, Overlay::None);
+        }
     }
 
     #[test]

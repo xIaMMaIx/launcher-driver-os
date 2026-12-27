@@ -168,6 +168,9 @@ fn find_best_matching<'a>(apps: &'a [InstalledApp], patterns: &[&str], label_pat
     best.map(|(_, a)| a)
 }
 
+/// How many buttons `build_default_main_row` fills; the picker offers them in the same order.
+pub const BUILT_IN_BUTTONS: usize = 5;
+
 /// Default main dock row: Radio, USB music, Map, head-unit sound, Settings.
 /// Radio and USB music bind to the factory app when one is found; otherwise tapping them asks.
 pub fn build_default_main_row(apps: &[InstalledApp]) -> [Option<AppSlot>; DOCK_COLS] {

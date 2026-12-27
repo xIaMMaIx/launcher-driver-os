@@ -104,6 +104,8 @@ pub struct LauncherConfig {
     pub bg_solid_color: u32,
     pub bg_image_path: String,
     pub other_bg: Background,
+    /// Swatch that tints the picture skin's cards and bar; the glass skin shows its background.
+    pub card_color: u32,
     pub home_slots: [Option<AppSlot>; MAX_HOME_SLOTS],
     pub dsp_package: String,
     pub dsp_label: String,
@@ -132,6 +134,7 @@ impl Default for LauncherConfig {
                 solid_color: 0xFF000000,
                 image_path: String::new(),
             },
+            card_color: 0xFF14161A,
             home_slots: Default::default(),
             dsp_package: String::new(),
             dsp_label: String::new(),
@@ -158,10 +161,13 @@ impl LauncherConfig {
         self.home_slots.iter().filter(|s| s.is_some()).count()
     }
 
-    /// Replaces the main row and leaves the user's shortcut row alone.
+    /// Puts the given buttons back in the main row. The shortcut row, and any main-row button
+    /// `row` leaves empty, keep what the user chose.
     pub fn set_main_row(&mut self, row: [Option<AppSlot>; DOCK_COLS]) {
         for (slot, new) in self.home_slots[DOCK_COLS..].iter_mut().zip(row) {
-            *slot = new;
+            if new.is_some() {
+                *slot = new;
+            }
         }
     }
 
@@ -196,6 +202,7 @@ impl LauncherConfig {
         out.push_str(&format!("bg_solid_color={:08X}\n", self.bg_solid_color));
         out.push_str(&format!("bg_image_path={}\n", escape(&self.bg_image_path)));
         out.push_str(&format!("skin={}\n", if self.wallpaper_skin { "wallpaper" } else { "glass" }));
+        out.push_str(&format!("card_color={:08X}\n", self.card_color));
         out.push_str(&format!("other_bg_mode={}\n", self.other_bg.mode as i32));
         out.push_str(&format!("other_bg_solid_color={:08X}\n", self.other_bg.solid_color));
         out.push_str(&format!("other_bg_image_path={}\n", escape(&self.other_bg.image_path)));
@@ -247,6 +254,11 @@ impl LauncherConfig {
                 }
                 "bg_image_path" => cfg.bg_image_path = unescape(v),
                 "skin" => cfg.wallpaper_skin = v == "wallpaper",
+                "card_color" => {
+                    if let Ok(c) = u32::from_str_radix(v, 16) {
+                        cfg.card_color = c;
+                    }
+                }
                 "other_bg_mode" => {
                     if let Ok(n) = v.parse::<i32>() {
                         cfg.other_bg.mode = BgMode::from_i32(n);

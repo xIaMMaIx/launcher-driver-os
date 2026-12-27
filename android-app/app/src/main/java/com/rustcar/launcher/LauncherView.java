@@ -54,7 +54,7 @@ public final class LauncherView extends View {
     private static final int R_VOLUME = 196, R_DRIVE_VOLUME = 208; // card, minus, plus
     private static final int RECT_FLOATS = 220;
 
-    private static final int CARD = 0xF21E1F21, CARD_INNER = 0xFF303236, TEXT_DIM = 0xFFB0B6BE;
+    private static final int TEXT_DIM = 0xFFB0B6BE;
     private static final int ACCENT = 0xFFD3ECF9, ON_ACCENT = 0xFF0B3A55;
 
     private static final int PAGE_COUNT = 2;
@@ -64,6 +64,17 @@ public final class LauncherView extends View {
     private static final int[] SOLID_SWATCHES = {
             0xFF000000, 0xFF061224, 0xFF14161A, 0xFF1E080E, 0xFF061B17, 0xFF120B24
     };
+    /** Picture skin colours per swatch, lighter than the swatch: card, button on a card, bar, dialog. */
+    private static final int[][] CARD_TINTS = {
+            {0xEB060607, 0xFF222428, 0xF2000000, 0xFA0A0A0C},
+            {0xF2102140, 0xFF21395F, 0xF20A162C, 0xFA0D1A33},
+            {0xF21E1F21, 0xFF303236, 0xF2131416, 0xFA1A1B1E},
+            {0xF233131C, 0xFF542634, 0xF2220B12, 0xFA280F17},
+            {0xF20F3029, 0xFF1F4F45, 0xF209201B, 0xFA0C2721},
+            {0xF2261A42, 0xFF3D2D62, 0xF218102C, 0xFA1E1535},
+    };
+    private static final int TINT_CARD = 0, TINT_INNER = 1, TINT_BAR = 2, TINT_DIALOG = 3;
+
     private static final String[] SOLID_SWATCH_LABELS = {
             "ดำสนิท", "น้ำเงิน", "เทาเข้ม", "แดงเข้ม", "เขียวเข้ม", "คราม"
     };
@@ -639,7 +650,7 @@ public final class LauncherView extends View {
     private void drawSmokedGlass(Canvas c, RectF r, float rad, Shader grad, int borderColor) {
         if (isWallpaperSkin()) { // plain flat cards
             fillPaint.setShader(null);
-            fillPaint.setColor(CARD);
+            fillPaint.setColor(tint(TINT_CARD));
             c.drawRoundRect(r, rad, rad, fillPaint);
             return;
         }
@@ -666,6 +677,13 @@ public final class LauncherView extends View {
         drawInfoCard(canvas, R_INFO_CARD);
         drawSpeedCard(canvas, R_SPEED_CARD);
         drawDock(canvas);
+    }
+
+    private int tint(int part) {
+        for (int i = 0; i < SOLID_SWATCHES.length; i++) {
+            if (SOLID_SWATCHES[i] == iState[13]) return CARD_TINTS[i][part];
+        }
+        return CARD_TINTS[2][part];
     }
 
     boolean isWallpaperSkin() {
@@ -736,7 +754,7 @@ public final class LauncherView extends View {
         setRect(rTmp, R_INFO_CARD);
         float h = rTmp.height();
         fillPaint.setShader(null);
-        fillPaint.setColor(CARD);
+        fillPaint.setColor(tint(TINT_CARD));
         canvas.drawRoundRect(rTmp, h * 0.5f, h * 0.5f, fillPaint);
         float pad = h * 0.36f;
         textPaint.setTypeface(tfRegular);
@@ -785,7 +803,7 @@ public final class LauncherView extends View {
         float h = rTmp2.height();
         float r = Math.min(h * 0.5f, 26f * sc);
         fillPaint.setShader(null);
-        fillPaint.setColor(active ? ACCENT : CARD_INNER);
+        fillPaint.setColor(active ? ACCENT : tint(TINT_INNER));
         canvas.drawRoundRect(rTmp2, r, r, fillPaint);
         float size = Math.min(h * 0.50f, rTmp2.width() * 0.22f);
         float left = rTmp2.left + h * 0.17f;
@@ -846,7 +864,7 @@ public final class LauncherView extends View {
     private void drawPictureBar(Canvas canvas) {
         setRect(rTmp, R_BOTTOM_BAR);
         fillPaint.setShader(null);
-        fillPaint.setColor(0xF2131416);
+        fillPaint.setColor(tint(TINT_BAR));
         canvas.drawRect(rTmp, fillPaint);
         if (iState[3] == 1) {
             setRect(rTmp, R_DONE_EDIT);
@@ -962,7 +980,7 @@ public final class LauncherView extends View {
         if (pictureSkin) {
             float pill = rTmp2.height() * 0.5f;
             fillPaint.setShader(null);
-            fillPaint.setColor(CARD_INNER);
+            fillPaint.setColor(tint(TINT_INNER));
             canvas.drawRoundRect(rTmp2, pill, pill, fillPaint);
             setRect(rTmp3, R_MEDIA_NEXT);
             canvas.drawRoundRect(rTmp3, pill, pill, fillPaint);
@@ -1721,7 +1739,7 @@ public final class LauncherView extends View {
                 if (iconOnly && isDockVectorIcon(i, pkg)) {
                     // The launcher's own glyphs get a round base, like the app icons beside them
                     fillPaint.setShader(null);
-                    fillPaint.setColor(CARD_INNER);
+                    fillPaint.setColor(tint(TINT_INNER));
                     canvas.drawCircle(rTmp2.centerX(), rTmp2.centerY(), iconSz * 0.5f, fillPaint);
                     rTmp2.inset(iconSz * 0.2f, iconSz * 0.2f);
                 }
@@ -1798,7 +1816,19 @@ public final class LauncherView extends View {
      * Returns false for apps the user pinned, so their real icon is drawn.
      */
     private boolean drawDockVectorIcon(Canvas c, RectF box, int slot, String pkg) {
-        String lbl = homeLabels[slot];
+        return drawBuiltInIcon(c, box, pkg, homeLabels[slot], true);
+    }
+
+    /** The built-in buttons as the picker offers them; same order as build_default_main_row in Rust. */
+    private static final String[][] BUILT_IN_BUTTONS = {
+            {NativeBridge.INTERNAL_RADIO_PKG, "วิทยุ"},
+            {NativeBridge.INTERNAL_USB_MUSIC_PKG, "เพลง USB"},
+            {NativeBridge.INTERNAL_MAP_PKG, "แผนที่"},
+            {NativeBridge.INTERNAL_SOUND_PKG, "เสียงของจอ"},
+            {NativeBridge.INTERNAL_SETTINGS_PKG, "ตั้งค่า"},
+    };
+
+    private boolean drawBuiltInIcon(Canvas c, RectF box, String pkg, String lbl, boolean inDock) {
         if (NativeBridge.INTERNAL_RADIO_PKG.equals(pkg) || "วิทยุ".equals(lbl)) {
             drawRadioIcon(c, box);
         } else if (NativeBridge.INTERNAL_USB_MUSIC_PKG.equals(pkg) || "เพลง USB".equals(lbl)) {
@@ -1808,7 +1838,7 @@ public final class LauncherView extends View {
         } else if (NativeBridge.INTERNAL_SOUND_PKG.equals(pkg)) {
             drawSoundIcon(c, box);
         } else if (NativeBridge.INTERNAL_SETTINGS_PKG.equals(pkg)) {
-            drawSettingsGearIcon(c, box, true);
+            drawSettingsGearIcon(c, box, inDock);
         } else {
             return false;
         }
@@ -2065,7 +2095,7 @@ public final class LauncherView extends View {
 
         setRect(rTmp, R_MODAL);
         float panelRad = Math.max(14f * sc, rTmp.height() * 0.028f);
-        fillPaint.setColor(isWallpaperSkin() ? 0xFA1A1B1E : 0xF2090C11);
+        fillPaint.setColor(isWallpaperSkin() ? tint(TINT_DIALOG) : 0xF2090C11);
         canvas.drawRoundRect(rTmp, panelRad, panelRad, fillPaint);
         strokePaint.setShader(null);
         strokePaint.setColor(0x3CFFFFFF);
@@ -2171,7 +2201,7 @@ public final class LauncherView extends View {
                 textPaint.setTextAlign(Paint.Align.RIGHT);
                 textPaint.setColor(0x88B4C2D0);
                 textPaint.setTextSize(secFontSz * 0.90f);
-                canvas.drawText(isWallpaperSkin() ? "แต่ละหน้าตาจำพื้นหลังของตัวเอง" : "ค่าเริ่มต้น: ดำสนิท", content.right, rTmp2.top - secBaseOff, textPaint);
+                canvas.drawText(isWallpaperSkin() ? "แถวบน: พื้นหลัง   แถวล่าง: สีการ์ดและแถบ" : "ค่าเริ่มต้น: ดำสนิท", content.right, rTmp2.top - secBaseOff, textPaint);
             } else if (id == 205) {
                 strokePaint.setShader(null);
                 strokePaint.setColor(0x1CFFFFFF);
@@ -2291,7 +2321,8 @@ public final class LauncherView extends View {
 
     private void drawTintSwatchChip(Canvas c, RectF r, int swIdx, int bgMode, int solidColor) {
         int cVal = SOLID_SWATCHES[swIdx];
-        boolean sel = (bgMode == 5 && solidColor == cVal) || (bgMode == 0 && swIdx == 0);
+        boolean pictureSkin = isWallpaperSkin();
+        boolean sel = pictureSkin ? iState[13] == cVal : (bgMode == 5 && solidColor == cVal) || (bgMode == 0 && swIdx == 0);
         float rad = r.height() * 0.24f;
 
         fillPaint.setShader(null);
@@ -2307,7 +2338,7 @@ public final class LauncherView extends View {
         float dotR = r.height() * 0.27f;
         float dotCx = r.left + r.height() * 0.50f;
         float dotCy = r.centerY();
-        fillPaint.setColor(cVal);
+        fillPaint.setColor(pictureSkin ? CARD_TINTS[swIdx][TINT_INNER] : cVal);
         c.drawCircle(dotCx, dotCy, dotR, fillPaint);
         strokePaint.setColor(sel ? 0xFFFFFFFF : 0x66FFFFFF);
         strokePaint.setStrokeWidth(Math.max(1.2f, 1.3f * sc));
@@ -2510,9 +2541,10 @@ public final class LauncherView extends View {
                     canvas.drawLine(rTmp2.centerX() - xr, rTmp2.centerY() - xr, rTmp2.centerX() + xr, rTmp2.centerY() + xr, strokePaint);
                     canvas.drawLine(rTmp2.centerX() + xr, rTmp2.centerY() - xr, rTmp2.centerX() - xr, rTmp2.centerY() + xr, strokePaint);
                     lbl = "ลบปุ่มนี้";
-                } else if (extra > 0 && idx == 1) {
-                    drawSettingsGearIcon(canvas, rTmp2, false);
-                    lbl = "ตั้งค่า";
+                } else if (idx < extra) {
+                    String[] button = BUILT_IN_BUTTONS[Math.min(idx, BUILT_IN_BUTTONS.length) - 1];
+                    drawBuiltInIcon(canvas, rTmp2, button[0], button[1], false);
+                    lbl = button[1];
                 } else {
                     SystemBridge.AppEntry app = apps.get(idx - extra);
                     lbl = app.label;

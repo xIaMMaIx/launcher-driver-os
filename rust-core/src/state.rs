@@ -8,7 +8,7 @@ use crate::config::{
     INTERNAL_SETTINGS_PKG, INTERNAL_SOUND_PKG, INTERNAL_USB_MUSIC_PKG,
 };
 use crate::dsp_matcher::{
-    build_default_main_row, detect_best_dsp_app, detect_best_map_app,
+    build_default_main_row, BUILT_IN_BUTTONS, detect_best_dsp_app, detect_best_map_app,
     detect_best_phone_app, detect_best_voice_app, InstalledApp,
 };
 use crate::layout::{Layout, LayoutOptions, Rect, VolumeCard};
@@ -1012,10 +1012,10 @@ impl LauncherEngine {
         ((self.layout.modal_content.w / ideal_cell_w).round() as usize).clamp(4, 7)
     }
 
-    /// Total picker entries = installed apps + (optionally Clear Slot + Launcher Settings)
+    /// Total picker entries = installed apps + (for a dock button: Clear Slot + the built-in buttons)
     pub fn picker_extra_count(&self) -> usize {
         match self.overlay {
-            Overlay::AppPicker(PickerTarget::HomeSlot(_)) => 2, // [0]=Clear Slot, [1]=Launcher Settings
+            Overlay::AppPicker(PickerTarget::HomeSlot(_)) => 1 + BUILT_IN_BUTTONS, // [0]=Clear Slot, then the built-ins
             _ => 0,
         }
     }
@@ -1217,13 +1217,14 @@ impl LauncherEngine {
                     let _ = self.config.set_home_slot(slot_idx, None);
                     self.save_config();
                     self.show_toast(format!("ล้างปุ่ม {} แล้ว", slot_idx % DOCK_COLS + 1));
-                } else if grid_idx == 1 {
-                    let _ = self.config.set_home_slot(
-                        slot_idx,
-                        Some(AppSlot::new(INTERNAL_SETTINGS_PKG, "ตั้งค่า")),
-                    );
-                    self.save_config();
-                    self.show_toast(format!("ใส่ตั้งค่าที่ปุ่ม {} แล้ว", slot_idx % DOCK_COLS + 1));
+                } else if grid_idx < extra {
+                    // A deleted built-in button comes back bound the same way as on first start
+                    if let Some(button) = build_default_main_row(&self.installed_apps)[grid_idx - 1].clone() {
+                        let label = button.label.clone();
+                        let _ = self.config.set_home_slot(slot_idx, Some(button));
+                        self.save_config();
+                        self.show_toast(format!("ใส่{}ที่ปุ่ม {} แล้ว", label, slot_idx % DOCK_COLS + 1));
+                    }
                 } else if let Some(app) = self.installed_apps.get(grid_idx - extra).cloned() {
                     let _ = self.config.set_home_slot(
                         slot_idx,
@@ -1293,6 +1294,13 @@ impl LauncherEngine {
             id if (settings_id::SWATCH_BASE..settings_id::SWATCH_BASE + 6).contains(&id) => {
                 let idx = (id - settings_id::SWATCH_BASE) as usize;
                 let color = SOLID_COLOR_SWATCHES[idx];
+                if self.config.wallpaper_skin {
+                    // The picture stays; the swatch colours what lies on top of it
+                    self.config.card_color = color;
+                    self.save_config();
+                    self.show_toast("เปลี่ยนสีการ์ดและแถบแล้ว");
+                    return;
+                }
                 self.config.bg_solid_color = color;
                 self.config.bg_mode = if color == 0xFF000000 {
                     BgMode::PureBlack
