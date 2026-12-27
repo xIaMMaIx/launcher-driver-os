@@ -173,6 +173,11 @@ public final class SystemBridge {
     private String phoneTitle = "";
     private String phoneArtist = "";
     private long phoneTrackMs = 0L;
+    // Plain Bluetooth only: play state, time and controls come from the unit's Bluetooth service
+    private PhoneMusicClient phoneMusic;
+    private long phonePositionMs = 0L;
+    private long phonePositionAtMs = 0L;
+    private long phoneDurationMs = 0L;
 
     // Android Auto through ZLink (main thread only)
     private static final String ACTION_ZLINK = "com.zjinnova.zlink";
@@ -221,7 +226,10 @@ public final class SystemBridge {
             @Override
             public void onPlayback(boolean playing, int positionSec) {
                 boolean changed = !aaConnected || playing != aaPlaying || !aaHasPlaybackStatus;
-                aaConnected = true;
+                if (!aaConnected) {
+                    aaConnected = true;
+                    updatePhoneMusicPolling();
+                }
                 aaHasPlaybackStatus = true;
                 aaPositionMs = positionSec * 1000L;
                 aaPositionAtMs = SystemClock.elapsedRealtime();
@@ -261,6 +269,7 @@ public final class SystemBridge {
             case "CONNECTED":
                 if (!safeStr(intent.getStringExtra("phoneMode")).startsWith("auto")) return;
                 aaConnected = true;
+                updatePhoneMusicPolling();
                 phoneTrackMs = SystemClock.elapsedRealtime();
                 pushCurrentMediaState();
                 break;
@@ -286,6 +295,7 @@ public final class SystemBridge {
 
     private void resetAndroidAuto() {
         aaConnected = false;
+        updatePhoneMusicPolling();
         aaPlaying = false;
         aaHasPlaybackStatus = false;
         aaTitle = "";
@@ -297,19 +307,79 @@ public final class SystemBridge {
         pushCurrentMediaState();
     }
 
+    private void startPhoneMusic() {
+        if (phoneMusic != null) return;
+        phoneMusic = new PhoneMusicClient(appCtx, new PhoneMusicClient.Listener() {
+            @Override
+            public void onPhoneMusicState(boolean connected, boolean playing) {
+                long now = SystemClock.elapsedRealtime();
+                if (!playing) phonePositionMs = livePhonePositionMs();
+                phonePositionAtMs = playing ? now : 0L;
+                if (!connected) {
+                    phoneTitle = "";
+                    phoneArtist = "";
+                    clearPhoneProgress();
+                }
+                if (aaConnected) return;
+                if (playing) phoneTrackMs = now;
+                if (toggledPlaying != null && toggledPlaying == playing) toggledPlaying = null;
+                pushCurrentMediaState();
+            }
+
+            @Override
+            public void onPhoneMusicProgress(int positionSec, int durationSec) {
+                long position = positionSec * 1000L;
+                long duration = durationSec * 1000L;
+                // The card counts by itself: redraw only for a new length or a jump
+                boolean jumped = duration != phoneDurationMs || Math.abs(position - livePhonePositionMs()) > 2000L;
+                phonePositionMs = position;
+                phoneDurationMs = duration;
+                phonePositionAtMs = phoneMusic != null && phoneMusic.isPlaying() ? SystemClock.elapsedRealtime() : 0L;
+                if (jumped && !aaConnected) pushCurrentMediaState();
+            }
+        });
+        updatePhoneMusicPolling();
+    }
+
+    private void updatePhoneMusicPolling() {
+        if (phoneMusic != null) phoneMusic.setPolling(isResumed && !aaConnected);
+    }
+
+    private long livePhonePositionMs() {
+        long pos = phonePositionMs;
+        if (phonePositionAtMs > 0L) pos += SystemClock.elapsedRealtime() - phonePositionAtMs;
+        return phoneDurationMs > 0L ? Math.min(pos, phoneDurationMs) : pos;
+    }
+
+    private void clearPhoneProgress() {
+        phonePositionMs = 0L;
+        phoneDurationMs = 0L;
+        if (phonePositionAtMs > 0L) phonePositionAtMs = SystemClock.elapsedRealtime();
+    }
+
+    private boolean isPhoneMusicConnected() {
+        return !aaConnected && phoneMusic != null && phoneMusic.isConnected();
+    }
+
     private boolean isPhonePlaying() {
         if (toggledPlaying != null && SystemClock.elapsedRealtime() < toggledUntilMs) return toggledPlaying;
         toggledPlaying = null;
+        if (isPhoneMusicConnected()) return phoneMusic.isPlaying();
         return aaConnected ? aaPlaying : audioManager != null && audioManager.isMusicActive();
     }
 
     private void pushPhoneTrack() {
         boolean playing = isPhonePlaying();
         if (!aaConnected) {
-            // Plain Bluetooth: title and artist only
-            NativeBridge.nativeUpdateMedia(phoneTitle, phoneArtist, "", "", playing, 0f, 0L, 0L);
+            // Plain Bluetooth: no artwork
+            long at = phoneDurationMs > 0L ? livePhonePositionMs() : 0L;
+            float part = phoneDurationMs > 0L ? (float) at / (float) phoneDurationMs : 0f;
+            NativeBridge.nativeUpdateMedia(phoneTitle, phoneArtist, "", "", playing, part, at, phoneDurationMs);
             resolveAlbumArtAsync("", phoneTitle, null, null);
             listener.onSystemStateUpdated();
+            if (isResumed && playing && phoneDurationMs > 0L) {
+                mainHandler.postDelayed(mediaProgressTicker, 1000L);
+            }
             return;
         }
         long pos = aaPositionMs;
@@ -343,10 +413,16 @@ public final class SystemBridge {
 
     private void onPhoneBroadcast(Intent intent) {
         if (ACTION_NWD_PHONE_TRACK.equals(intent.getAction())) {
-            phoneTitle = safeStr(intent.getStringExtra("extra_avrcp_id3_title"));
+            String title = safeStr(intent.getStringExtra("extra_avrcp_id3_title"));
+            if (!title.equals(phoneTitle)) clearPhoneProgress();
+            phoneTitle = title;
             phoneArtist = safeStr(intent.getStringExtra("extra_avrcp_id3_artist"));
             phoneTrackMs = SystemClock.elapsedRealtime();
+        } else if (!ACTION_NWD_BT_CONNECTION.equals(intent.getAction())) {
+            if (phoneMusic != null) phoneMusic.refresh();
+            return;
         } else {
+            if (phoneMusic != null) phoneMusic.refresh();
             android.os.Bundle extras = intent.getExtras();
             Object event = extras != null ? extras.get("extra_bt_connection_event") : null;
             if (!(event instanceof Number) || ((Number) event).intValue() != 0) return;
@@ -419,6 +495,11 @@ public final class SystemBridge {
     private double lastLat = 13.7563; // Default Bangkok fallback if GPS unavailable
     private double lastLon = 100.5018;
     private boolean hasGpsCoords = false;
+    // Where the car last was, kept on this unit only, so the weather is right before the first fix
+    private static final String PREFS_POSITION = "last_position";
+    private boolean hasSavedCoords = false;
+    private double savedLat = Double.NaN;
+    private double savedLon = Double.NaN;
     private volatile boolean weatherSyncAllowed = true;
     private volatile boolean displayBlackout = false;
     private volatile boolean powerReceiverRegistered = false;
@@ -464,6 +545,7 @@ public final class SystemBridge {
             lastLat = loc.getLatitude();
             lastLon = loc.getLongitude();
             hasGpsCoords = true;
+            savePositionIfMoved();
             float speedKmh = loc.hasSpeed() ? (loc.getSpeed() * 3.6f) : 0f;
             if (speedKmh < 1.2f) speedKmh = 0f; // Filter GPS drift when parked
             float bearing = loc.hasBearing() ? loc.getBearing() : 0f;
@@ -705,6 +787,7 @@ public final class SystemBridge {
         refreshMediaController();
         refreshBluetoothAsync();
         refreshWifiAsync();
+        restorePosition();
         startLocationUpdates();
         restoreLastWeather();
         startWeatherSync(true);
@@ -717,7 +800,10 @@ public final class SystemBridge {
 
     public void resume() {
         isResumed = true;
+        updatePhoneMusicPolling();
         displayBlackout = false;
+        mainHandler.removeCallbacks(appReload);
+        mainHandler.postDelayed(appReload, 700L);
         ensureSessionsListenerRegistered();
         refreshMediaController();
         refreshBluetoothAsync();
@@ -732,6 +818,7 @@ public final class SystemBridge {
 
     public void pause() {
         isResumed = false;
+        updatePhoneMusicPolling();
         mainHandler.removeCallbacks(mediaProgressTicker);
         if (!isDeviceScreenInteractive()) {
             onPowerOrScreenOff();
@@ -758,6 +845,7 @@ public final class SystemBridge {
     public void destroy() {
         isResumed = false;
         mainHandler.removeCallbacks(mediaProgressTicker);
+        mainHandler.removeCallbacks(appReload);
         stopWeatherSync();
         pauseLocationUpdates();
         appCtx.getContentResolver().unregisterContentObserver(volumeObserver);
@@ -767,6 +855,10 @@ public final class SystemBridge {
         if (zlinkMedia != null) {
             zlinkMedia.close();
             zlinkMedia = null;
+        }
+        if (phoneMusic != null) {
+            phoneMusic.close();
+            phoneMusic = null;
         }
         unregisterBluetoothTelemetryReceiver();
         unregisterWifiTrackers();
@@ -780,6 +872,18 @@ public final class SystemBridge {
     // -------------------------------------------------------------------------
     // App Discovery & Bounded LRU Icon Cache
     // -------------------------------------------------------------------------
+
+    private final Runnable appReload = this::loadInstalledAppsAsync;
+
+    /** An app was installed, removed, switched on or off; null when any of them may have changed. */
+    public void onAppsChanged(String pkg) {
+        for (String id : iconCache.snapshot().keySet()) {
+            if (pkg == null || id.equals(pkg) || id.startsWith(pkg + "/")) iconCache.remove(id);
+        }
+        // They come in bursts, above all after a start
+        mainHandler.removeCallbacks(appReload);
+        mainHandler.postDelayed(appReload, 700L);
+    }
 
     public void loadInstalledAppsAsync() {
         bgExec.execute(() -> {
@@ -914,7 +1018,8 @@ public final class SystemBridge {
                     try {
                         Intent li = launchIntentFor(pm, pkg);
                         if (li != null && li.getComponent() != null) {
-                            d = pm.getActivityIcon(li.getComponent());
+                            // ZLink disables its extra icons for moments at a time: still show the right one
+                            d = pm.getActivityInfo(li.getComponent(), PackageManager.MATCH_DISABLED_COMPONENTS).loadIcon(pm);
                         }
                     } catch (Throwable ignored) {}
                     if (d == null) {
@@ -1189,9 +1294,15 @@ public final class SystemBridge {
         return volumeLock.lockedLevel();
     }
 
-    /** Locks the current level for every start of the car, or removes the lock. */
-    public void toggleVolumeLock() {
-        int level = volumeLock.toggle();
+    public int getMaxVolume() {
+        int max = Settings.System.getInt(appCtx.getContentResolver(), "mcu_max_volume", 0);
+        if (max > 0) return max;
+        return audioManager != null ? audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 0;
+    }
+
+    /** Locks a level for every start of the car, or removes the lock with -1. */
+    public void setVolumeLock(int level) {
+        volumeLock.lock(level);
         Toast.makeText(appCtx, level >= 0
                 ? "ล็อกเสียงไว้ที่ " + level + " ทุกครั้งที่เปิดเครื่อง"
                 : "เลิกล็อกเสียงแล้ว", Toast.LENGTH_SHORT).show();
@@ -1250,6 +1361,10 @@ public final class SystemBridge {
             f.addAction(ACTION_ZLINK);
             f.addAction(ACTION_NWD_PHONE_TRACK);
             f.addAction(ACTION_NWD_BT_CONNECTION);
+            f.addAction("com.bt.ACTION_BT_MUSIC_PLAY");
+            f.addAction("com.bt.ACTION_BT_MUSIC_PAUSE");
+            f.addAction("com.bt.ACTION_A2DP_ESTABLISHED");
+            f.addAction("com.bt.ACTION_A2DP_RELEASE");
             f.addAction("com.android.music.metachanged");
             f.addAction("com.android.music.playstatechanged");
             f.addAction("com.android.music.playbackcomplete");
@@ -1268,6 +1383,7 @@ public final class SystemBridge {
             }
             mediaBroadcastRegistered = true;
             startZlinkMedia();
+            startPhoneMusic();
         } catch (Throwable ignored) {}
     }
 
@@ -1835,6 +1951,14 @@ public final class SystemBridge {
             toggledUntilMs = SystemClock.elapsedRealtime() + PLAY_TOGGLE_HOLD_MS;
             pushCurrentMediaState();
             mainHandler.postDelayed(this::pushCurrentMediaState, PLAY_TOGGLE_HOLD_MS + 50L);
+        }
+
+        if (isPhoneMusicConnected()) {
+            boolean play = isPhoneTrackCurrent() ? isPhonePlaying() : !phoneMusic.isPlaying();
+            if (action == NativeBridge.ACTION_MEDIA_PREV) phoneMusic.control(PhoneMusicClient.PREVIOUS);
+            else if (action == NativeBridge.ACTION_MEDIA_NEXT) phoneMusic.control(PhoneMusicClient.NEXT);
+            else phoneMusic.control(play ? PhoneMusicClient.PLAY : PhoneMusicClient.PAUSE);
+            return;
         }
 
         // Universal Android 7.1+ fallback via AudioManager media key dispatch
@@ -2508,6 +2632,25 @@ public final class SystemBridge {
                 p.getInt("wind", 0), p.getInt("gust", 0), p.getInt("humidity", -1), p.getString("city", ""), true);
     }
 
+    private void savePositionIfMoved() {
+        // About 1 km: all the weather needs, and few writes while driving
+        double lat = Math.round(lastLat * 100.0) / 100.0;
+        double lon = Math.round(lastLon * 100.0) / 100.0;
+        if (lat == savedLat && lon == savedLon) return;
+        savedLat = lat;
+        savedLon = lon;
+        appCtx.getSharedPreferences(PREFS_POSITION, Context.MODE_PRIVATE).edit()
+                .putFloat("lat", (float) lat).putFloat("lon", (float) lon).apply();
+    }
+
+    private void restorePosition() {
+        SharedPreferences p = appCtx.getSharedPreferences(PREFS_POSITION, Context.MODE_PRIVATE);
+        if (hasGpsCoords || !p.contains("lat") || !p.contains("lon")) return;
+        lastLat = p.getFloat("lat", 0f);
+        lastLon = p.getFloat("lon", 0f);
+        hasSavedCoords = true;
+    }
+
     /** Wall-clock time the displayed weather was fetched, or 0 when there is none. */
     public long getWeatherUpdatedMs() {
         return weatherUpdatedMs;
@@ -2531,7 +2674,8 @@ public final class SystemBridge {
                 }
             }
         } catch (Throwable ignored) {}
-        return hasGpsCoords ? "ตำแหน่งปัจจุบัน" : "กรุงเทพฯ";
+        if (hasGpsCoords) return "ตำแหน่งปัจจุบัน";
+        return hasSavedCoords ? "ตำแหน่งล่าสุด" : "กรุงเทพฯ";
     }
 
     private static double extractJsonNumber(String json, String key, double fallback) {

@@ -40,6 +40,7 @@
         <intent>
             <action android:name="android.intent.action.DIAL" />
         </intent>
+        <package android:name="com.bt.bc03" />
     </queries>
 
     <application

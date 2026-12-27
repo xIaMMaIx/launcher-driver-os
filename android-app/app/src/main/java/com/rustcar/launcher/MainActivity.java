@@ -60,10 +60,13 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
             String act = intent.getAction();
-            if (Intent.ACTION_PACKAGE_ADDED.equals(act)
-                    || Intent.ACTION_PACKAGE_REMOVED.equals(act)
-                    || Intent.ACTION_PACKAGE_REPLACED.equals(act)) {
-                if (systemBridge != null) systemBridge.loadInstalledAppsAsync();
+            if (Intent.ACTION_USER_UNLOCKED.equals(act) || Intent.ACTION_BOOT_COMPLETED.equals(act)) {
+                // The home app starts some seconds earlier, when Android still hides most apps
+                if (systemBridge != null) systemBridge.onAppsChanged(null);
+            } else if (act.startsWith("android.intent.action.PACKAGE_")) {
+                if (systemBridge != null && intent.getData() != null) {
+                    systemBridge.onAppsChanged(intent.getData().getSchemeSpecificPart());
+                }
             } else {
                 if (systemBridge != null) systemBridge.refreshBluetoothAsync();
             }
@@ -212,6 +215,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             pkgFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
             pkgFilter.addAction(Intent.ACTION_PACKAGE_REMOVED);
             pkgFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+            pkgFilter.addAction(Intent.ACTION_PACKAGE_CHANGED); // switched on or off, like ZLink by the unit
             pkgFilter.addDataScheme("package");
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(packageAndBtReceiver, pkgFilter, Context.RECEIVER_EXPORTED);
@@ -220,6 +224,8 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
             }
 
             IntentFilter btFilter = new IntentFilter();
+            btFilter.addAction(Intent.ACTION_USER_UNLOCKED);
+            btFilter.addAction(Intent.ACTION_BOOT_COMPLETED);
             btFilter.addAction("android.bluetooth.adapter.action.STATE_CHANGED");
             btFilter.addAction("android.bluetooth.device.action.ACL_CONNECTED");
             btFilter.addAction("android.bluetooth.device.action.ACL_DISCONNECTED");
@@ -470,8 +476,9 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
                             .show();
                 }
                 break;
-            case NativeBridge.ACTION_TOGGLE_VOLUME_LOCK:
-                systemBridge.toggleVolumeLock();
+            case NativeBridge.ACTION_EDIT_VOLUME_LOCK:
+                VolumeLockDialog.show(this, systemBridge.getLockedVolume(), systemBridge.getVolumeLevel(),
+                        systemBridge.getMaxVolume(), systemBridge::setVolumeLock);
                 break;
             case NativeBridge.ACTION_OPEN_WIFI:
                 systemBridge.openWifiSettings();

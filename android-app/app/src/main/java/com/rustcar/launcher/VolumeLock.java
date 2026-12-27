@@ -52,12 +52,11 @@ final class VolumeLock {
         return locked;
     }
 
-    /** Locks the current level, or removes the lock. Returns the locked level, or -1. */
-    int toggle() {
+    /** Locks this level for every start, or removes the lock with -1. */
+    void lock(int level) {
         stop();
-        locked = locked >= 0 ? -1 : amp.level();
+        locked = level;
         prefs.edit().putInt(KEY_LEVEL, locked).putInt(KEY_BOOT, bootCount()).apply();
-        return locked;
     }
 
     /** Called whenever the launcher starts; only the first start after a boot restores the level. */

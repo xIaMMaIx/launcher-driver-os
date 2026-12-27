@@ -72,7 +72,7 @@ pub mod action_kind {
     pub const OPEN_PLAYER: i32 = 26;
     pub const OPEN_ANDROID_AUTO: i32 = 27;
     pub const USE_BUILTIN_WALLPAPER: i32 = 28;
-    pub const TOGGLE_VOLUME_LOCK: i32 = 29;
+    pub const EDIT_VOLUME_LOCK: i32 = 29;
 }
 
 #[derive(Debug, Clone)]
@@ -550,8 +550,8 @@ impl LauncherEngine {
     }
 
     pub fn can_seek_media(&self) -> bool {
+        // Idle and live media have no duration. Music from a phone has no package, also when paused.
         self.media.duration_ms > 0
-            && (self.media.is_playing || !self.media.package_name.is_empty())
     }
 
     pub fn cancel_media_seek(&mut self) {
@@ -1325,7 +1325,7 @@ impl LauncherEngine {
             }
             settings_id::VOLUME_LOCK => {
                 // The level lives on the Java side; it shows its own toast
-                self.push_action(action_kind::TOGGLE_VOLUME_LOCK, String::new());
+                self.push_action(action_kind::EDIT_VOLUME_LOCK, String::new());
             }
             settings_id::WIFI_SETTINGS => {
                 self.overlay = Overlay::None;

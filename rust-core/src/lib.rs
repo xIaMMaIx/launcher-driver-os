@@ -812,7 +812,7 @@ mod tests {
 
         engine.open_overlay(Overlay::Settings);
         tap_setting(&mut engine, state::settings_id::VOLUME_LOCK);
-        assert_eq!(engine.pop_action().unwrap().kind, k::TOGGLE_VOLUME_LOCK);
+        assert_eq!(engine.pop_action().unwrap().kind, k::EDIT_VOLUME_LOCK);
         assert_eq!(engine.overlay, Overlay::Settings, "the settings stay open to show the new value");
         tap_setting(&mut engine, state::settings_id::SKIN);
         assert!(engine.config.wallpaper_skin);
@@ -1437,6 +1437,12 @@ mod tests {
         assert_eq!(engine.media.progress, 0.0);
         engine.on_touch(2, x75, bar.cy(), 540);
         assert!(engine.pop_action().is_none());
+
+        // A paused phone track (Bluetooth, no package) keeps its time and bar
+        engine.media.is_playing = false;
+        engine.media.package_name = String::new();
+        engine.media.duration_ms = 197_000;
+        assert!(engine.can_seek_media(), "Paused phone track should keep its time");
 
         // 4. Active paused track with real duration (e.g. Spotify paused at 1:24 / 3:45) CAN still seek/replay
         engine.media.is_playing = false;
