@@ -88,7 +88,8 @@ final class SceneSettings extends FrameLayout {
     };
 
     @SuppressLint("ClickableViewAccessibility")
-    SceneSettings(Context ctx, int width, int height, Host host) {
+    /** @param cardShape height of the map card divided by its width; the preview has the same shape */
+    SceneSettings(Context ctx, int width, int height, float cardShape, Host host) {
         super(ctx);
         this.host = host;
         config = SceneConfig.get(ctx);
@@ -146,7 +147,7 @@ final class SceneSettings extends FrameLayout {
         toolsLp.setMargins(px(1), px(1), px(1), px(1));
         frame.addView(photoTools, toolsLp);
         frame.setOnTouchListener((v, e) -> dragPicture(e));
-        left.addView(frame, new LinearLayout.LayoutParams(leftW, Math.round(leftW * 0.872f)));
+        left.addView(frame, new LinearLayout.LayoutParams(leftW, Math.round(leftW * cardShape)));
 
         slideLeft = column(left);
         title(slideLeft, "ลากเพื่อเลื่อน ถ่างนิ้วหรือกด − + เพื่อซูม");

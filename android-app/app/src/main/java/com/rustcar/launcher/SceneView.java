@@ -143,6 +143,7 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
     private float dialRadius;
     private Bitmap ownPicture; // the driver's picture, kept while it is being placed
     private String ownPictureId = "";
+    private String ownPlace = ""; // where ScenePhoto had it when it was drawn last
 
     private boolean running, demo, released;
     private float targetKmh, kmh;
@@ -308,6 +309,8 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
                     else if (b != null) showSky(s, b, null);
                 });
             });
+        } else if (ownPicture() != null && !config.photo(scene).serialize().equals(ownPlace)) {
+            placeOwnPicture(); // moved in the settings
         }
         if (!config.dial.equals(dialType)) {
             dialType = config.dial;
@@ -330,6 +333,7 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         ScenePhoto own = config.photo(ownPictureId);
         if (own == null || ownPicture == null) return;
         ScenePhoto.Sky s = own.compose(ownPicture);
+        ownPlace = own.serialize(); // after composing, which may correct it
         showSky(own.id, s.bitmap, s);
     }
 

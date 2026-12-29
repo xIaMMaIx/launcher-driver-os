@@ -348,7 +348,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     /** What the map card shows without internet. */
     private void openSceneSettings() {
         closeSceneSettings();
-        sceneSettings = new SceneSettings(this, rootLayout.getWidth(), rootLayout.getHeight(), new SceneSettings.Host() {
+        sceneSettings = new SceneSettings(this, rootLayout.getWidth(), rootLayout.getHeight(), mapPane.cardShape(), new SceneSettings.Host() {
             @Override
             public void onSceneChanged() {
                 mapPane.refreshScene();

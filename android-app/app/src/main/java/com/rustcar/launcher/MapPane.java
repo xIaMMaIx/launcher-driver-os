@@ -150,6 +150,12 @@ final class MapPane extends FrameLayout {
         post(this::requestLayout);
     }
 
+    /** Height of the map card divided by its width. */
+    float cardShape() {
+        android.view.ViewGroup.LayoutParams lp = card.getLayoutParams();
+        return lp != null && lp.width > 0 && lp.height > 0 ? lp.height / (float) lp.width : 0.872f;
+    }
+
     /** Main thread. Shows the next turn over the map, or hides it when {@code info} is null. */
     void setNavigation(CarNotificationListener.NavigationInfo info) {
         turnBanner.show(info);
