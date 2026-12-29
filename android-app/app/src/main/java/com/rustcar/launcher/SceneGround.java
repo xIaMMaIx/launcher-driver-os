@@ -53,6 +53,7 @@ final class SceneGround extends TextureView implements TextureView.SurfaceTextur
     private volatile double frameMs;
     private volatile int level;
     private volatile boolean struggling;
+    private volatile boolean sharing;
 
     // GL thread only
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
@@ -106,6 +107,11 @@ final class SceneGround extends TextureView implements TextureView.SurfaceTextur
                 busy = false;
             }
         });
+    }
+
+    /** While the garage also needs the graphics chip, times say nothing about the road. */
+    void setSharing(boolean yes) {
+        sharing = yes;
     }
 
     /** Too slow even at the lowest resolution: draw fewer pictures a second. */
@@ -257,6 +263,11 @@ final class SceneGround extends TextureView implements TextureView.SurfaceTextur
     }
 
     private void measure(double ms) {
+        if (sharing) {
+            sumMs = 0;
+            counted = -4;
+            return;
+        }
         if (++counted <= 0) return;
         sumMs += ms;
         if (counted < MEASURE_FRAMES) return;

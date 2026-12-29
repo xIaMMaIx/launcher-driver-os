@@ -5,7 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -18,6 +17,8 @@ import android.graphics.Shader;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -28,7 +29,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * A vehicle driving through a scene at the car's own speed, with a speedometer. Three layers: the sky,
+ * A vehicle driving through a scene at the car's own speed, with a speedometer. While the car stands
+ * still the vehicle waits in a garage instead ({@link GarageView}). The scene has three layers: the sky,
  * the road ({@link SceneGround}) and everything in front of it. The vehicles are pictures rendered
  * beforehand by one fixed camera, and everything else is projected with that camera, so no 3D model
  * is drawn here. Coordinates are those of the 1200 x 1047 pictures, "scene pixels".
@@ -40,6 +42,15 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
             2.3554f, -0.39082f, -0.68317f, -0.68249f, 0f, -3.50443f, 9.18429f, 9.37501f};
     private static final float[] DEMO_KMH = {0, 45, 82, 110, 64, 30, 96};
     private static final int WHEEL_FRAMES = 8;
+    static final int SHEENS = 16;
+    private static final float SHEEN_FROM = 13f, SHEEN_SPAN = 26f; // metres ahead of the car the lamp is in the first picture
+
+    // Parked after standing this long; leaves only for a speed that GPS noise does not reach
+    private static final float STILL_KMH = 3f, MOVING_KMH = 5f, SURELY_MOVING_KMH = 10f;
+    private static final long PARK_AFTER_MS = 6000L, LEAVE_AFTER_MS = 1200L, GARAGE_PREVIEW_MS = 9000L;
+    private static final float TURN_PER_SECOND = GarageView.FRAMES / 24f;
+    private static final float TURN_PER_WIDTH = GarageView.FRAMES * 0.6f; // for a finger crossing the whole card
+    private static final long TURN_AGAIN_MS = 2500L;
 
     /** Where a vehicle's pictures go, and its shape for the wind to follow. */
     private static final class Shape {
@@ -61,13 +72,16 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
 
     private static Shape shapeOf(String vehicle) {
         switch (vehicle) {
+            case "gt4": return new Shape(184, 428, 241, 559, 0.345f, 6, 1f,
+                    3.2f, .4f, 2.2f, .64f, .8f, .96f, 0f, 1.32f, -.8f, 1.3f, -2f, 1.15f, -4f, .8f);
+            case "mirage": return new Shape(221, 336, 225, 567, 0.31f, 8, 0.9f,
+                    3.2f, .5f, 2f, .82f, 1f, 1.12f, .1f, 1.58f, -1.5f, 1.58f, -2.1f, 1.35f, -4f, .9f);
             case "compass": return new Shape(207, 351, 232, 552, 0.37f, 5, 1f,
                     3.2f, .55f, 2.3f, .85f, 1.3f, 1.18f, .3f, 1.66f, -1.6f, 1.72f, -2.3f, 1.45f, -4f, 1f);
             case "bike": return new Shape(364, 342, 364, 492, 0.48f, 5, .4f,
                     3.6f, .9f, 2f, 1.25f, .5f, 1.85f, -.6f, 1.7f, -1.2f, 1.3f, -2f, 1.1f, -4f, .9f);
             case "scifi": return new Shape(293, 386, 293, 412, 0.66f, 30, .5f,
                     3f, .7f, 2.1f, 1.25f, 1f, 1.6f, 0f, 1.45f, -1f, 1.35f, -2.1f, 1.3f, -4f, .9f);
-            case "shuttle": return new Shape(64, 71, 0, 0, 0f, 0, 0f);
             default: return new Shape(151, 450, 158, 544, 0.4f, 5, 1.12f,
                     3.2f, .35f, 2.2f, .62f, 1.2f, .85f, .1f, 1.2f, -1f, 1.18f, -2.2f, .92f, -4f, .7f);
         }
@@ -113,7 +127,8 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
 
     private final SceneConfig config;
     private final SceneGround ground;
-    private final Layer back, front;
+    private final Layer back, front, gauge;
+    private final GarageView garage;
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
     private final Burst wind = new Burst(5, 14, 2.6f, 4.6f), warp = new Burst(5, 13, 2.4f, 4.2f),
             lights = new Burst(4, 12, 1.4f, 2.8f), meteor = new Burst(4, 13, .9f, .9f);
@@ -122,7 +137,7 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
     private String scene = "", vehicle = "", paintName = "", dialType = "";
     private String shownScene = "", shownVehicle = "";
     private Shape shape = shapeOf("concept");
-    private Bitmap sky, body, wheels;
+    private Bitmap sky, body, wheels, sheen;
     private float night = 1f;
     private Dial dial;
     private float dialRadius;
@@ -131,6 +146,14 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
 
     private boolean running, demo, released;
     private float targetKmh, kmh;
+    private boolean parked = true;
+    private long unsettledSince, garagePreviewUntil;
+    private float garageFade; // 0 on the road, 1 in the garage
+    private float turn, turnSpeed; // in pictures of the clip
+    private boolean turning; // by a finger
+    private float touchX;
+    private long touchedMs;
+    private VelocityTracker velocity;
     private double dist;
     private float wheelFrame;
     private long now, lastFrameNs, drawnNs, loggedMs;
@@ -145,41 +168,51 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
     private final float[] p = new float[3], p2 = new float[3], p3 = new float[3], p4 = new float[3];
-    private Bitmap softDot, poolGlow, poolShadow, star, lampGlow, streak, windBlue, windWarm, flame;
+    private Bitmap softDot, poolGlow, poolShadow, star, lampGlow, streak, windBlue, windWarm;
+
+    private static final int BACK = 0, FRONT = 1, GAUGE = 2;
 
     private final class Layer extends View {
-        private final boolean isFront;
+        private final int kind;
 
-        Layer(Context ctx, boolean isFront) {
+        Layer(Context ctx, int kind) {
             super(ctx);
-            this.isFront = isFront;
+            this.kind = kind;
         }
 
         @Override
         protected void onDraw(Canvas c) {
+            if (kind == GAUGE) {
+                float at = dialRadius * 1.19f;
+                if (dial != null && (sky != null || garageFade > 0f)) dial.draw(c, at, at, kmh, now);
+                return;
+            }
             if (sky == null) return;
             c.save();
             c.translate(offsetX, offsetY);
             c.scale(viewScale, viewScale);
-            if (isFront) drawFront(c);
+            if (kind == FRONT) drawFront(c);
             else drawBack(c);
             c.restore();
-            if (isFront && dial != null) {
-                float at = dialRadius * 1.19f;
-                dial.draw(c, at, at, kmh, now);
-            }
         }
     }
+
+    private static final float HIDDEN = 0.004f; // rounds to nothing, but the view still gets its surface
 
     SceneView(Context ctx) {
         super(ctx);
         config = SceneConfig.get(ctx);
-        back = new Layer(ctx, false);
+        back = new Layer(ctx, BACK);
         ground = new SceneGround(ctx);
-        front = new Layer(ctx, true);
+        front = new Layer(ctx, FRONT);
+        garage = new GarageView(ctx);
+        garage.setAlpha(HIDDEN);
+        gauge = new Layer(ctx, GAUGE);
         addView(back);
         addView(ground);
         addView(front);
+        addView(garage);
+        addView(gauge);
         add.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
         double t = SystemClock.uptimeMillis() / 1000.0;
         for (Burst b : new Burst[]{wind, warp, lights, meteor}) {
@@ -198,6 +231,7 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         lastFrameNs = 0L;
         Choreographer.getInstance().removeFrameCallback(this);
         if (run) Choreographer.getInstance().postFrameCallback(this);
+        else garage.setActive(false);
     }
 
     /**
@@ -219,8 +253,15 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         kmh = 60f;
     }
 
+    /** Shows the garage for a moment although the preview is driving. */
+    void previewGarage() {
+        garagePreviewUntil = now + GARAGE_PREVIEW_MS;
+    }
+
     /** Shows the effects of the scene right away, so a choice can be seen. */
     void showEffects() {
+        garagePreviewUntil = 0L;
+        if (demo) kmh = Math.max(kmh, 45f);
         double t = now / 1000.0;
         wind.start(t);
         warp.start(t);
@@ -239,12 +280,14 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
             vehicle = config.vehicle;
             paintName = config.paint;
             String v = vehicle, asset = SceneConfig.bodyAsset(v, paintName);
+            garage.setVehicle(SceneConfig.garageAsset(v), config.paintColor());
             loader.execute(() -> {
-                Bitmap b = asset(asset), w = v.equals("shuttle") ? null : asset(SceneConfig.wheelsAsset(v));
+                Bitmap b = asset(asset), w = asset(SceneConfig.wheelsAsset(v)), light = asset(SceneConfig.sheenAsset(v));
                 post(() -> {
                     if (released || !asset.equals(SceneConfig.bodyAsset(vehicle, paintName))) return;
                     body = b;
                     wheels = w;
+                    sheen = light;
                     shape = shapeOf(v);
                     shownVehicle = v;
                 });
@@ -332,8 +375,11 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
     }
 
     private void invalidateLayers() {
-        back.invalidate();
-        front.invalidate();
+        if (garageFade < 1f) {
+            back.invalidate();
+            front.invalidate();
+        }
+        gauge.invalidate();
     }
 
     private Bitmap asset(String name) {
@@ -366,6 +412,9 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         offsetY = (h - H * viewScale) * 0.85f;
         layoutChild(back, 0, w, h);
         layoutChild(front, 0, w, h);
+        layoutChild(garage, 0, w, h);
+        layoutChild(gauge, 0, w, h);
+        garage.setMapping(-offsetX / (W * viewScale), -offsetY / (H * viewScale), w / (W * viewScale), h / (H * viewScale));
         int top = Math.max(0, Math.min(h - 1, (int) Math.floor(offsetY + (shiftY + 222f) * viewScale)));
         layoutChild(ground, top, w, h);
         ground.setMapping(-offsetX / viewScale, (top - offsetY) / viewScale, 1f / viewScale);
@@ -390,7 +439,7 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         if (!running) return;
         Choreographer.getInstance().postFrameCallback(this);
         // Standing still, only lights and water move; and nobody needs more than 60 pictures a second
-        long pause = ground.isStruggling() || kmh < 0.5f && targetKmh < 0.5f && !demo ? 32_000_000L : 15_000_000L;
+        long pause = ground.isStruggling() || kmh < 0.5f && targetKmh < 0.5f && !demo && !turning && garageFade % 1f == 0f && turnSpeed <= TURN_PER_SECOND ? 32_000_000L : 15_000_000L;
         if (ns - drawnNs < pause) return;
         drawnNs = ns;
         now = ns / 1_000_000L;
@@ -408,7 +457,8 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         if (shape.wheelStep > 0f) {
             wheelFrame = (wheelFrame + Math.min(kmh / 3.6f * dt / shape.wheelStep, 2.6f)) % WHEEL_FRAMES;
         }
-        ground.frame(dist, Math.min(0.8f, kmh / 216f * (shownScene.equals("nebula") ? 0.22f : 0.42f)), pan(), now);
+        garage(dt);
+        if (garageFade < 1f) ground.frame(dist, Math.min(0.8f, kmh / 216f * (shownScene.equals("nebula") ? 0.22f : 0.42f)), pan(), now);
         invalidateLayers();
         frames++;
         if (now - loggedMs >= 10_000L) {
@@ -419,6 +469,81 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
             loggedMs = now;
             frames = 0;
         }
+    }
+
+    // ---------------------------------------------------------------- the garage
+
+    /** Decides between garage and road, and turns the vehicle. */
+    private void garage(float dt) {
+        float speed = demo ? kmh : targetKmh;
+        boolean unsettled = parked ? speed >= MOVING_KMH : speed < STILL_KMH;
+        if (!unsettled) unsettledSince = 0L;
+        else if (unsettledSince == 0L) unsettledSince = now;
+        long wait = !parked ? demo ? 500L : PARK_AFTER_MS : speed >= SURELY_MOVING_KMH ? 0L : LEAVE_AFTER_MS;
+        if (unsettled && now - unsettledSince >= wait) {
+            parked = !parked;
+            unsettledSince = 0L;
+        }
+        boolean held = demo && (turning || now < garagePreviewUntil || now - touchedMs < TURN_AGAIN_MS * 2 && garageFade > 0f);
+        boolean want = config.garage && (parked || held) && !garage.hasFailed();
+        garage.setActive(want || garageFade > 0f);
+        ground.setSharing(want || garageFade > 0f);
+        // Even unseen it would cost the graphics chip time with every picture of the road
+        int inUse = want || garageFade > 0f ? VISIBLE : INVISIBLE;
+        if (garage.getVisibility() != inUse) garage.setVisibility(inUse);
+        float before = garageFade;
+        if (want && garage.isReady()) garageFade = Math.min(1f, garageFade + dt / 0.9f);
+        else if (!want) garageFade = Math.max(0f, garageFade - dt / 0.7f);
+        if (garageFade != before) {
+            garage.setAlpha(Math.max(HIDDEN, garageFade * garageFade * (3f - 2f * garageFade)));
+            // Nothing of the road can be seen any more
+            int road = garageFade < 1f ? VISIBLE : INVISIBLE;
+            back.setVisibility(road);
+            ground.setVisibility(road);
+            front.setVisibility(road);
+        }
+        if (garageFade <= 0f && !want) return;
+        if (garageFade <= 0f) { // comes in as it stood on the road
+            turn = turnSpeed = 0f;
+            touchedMs = 0L;
+        } else if (!turning) {
+            // Runs out after a swipe, then goes on by itself
+            boolean rest = touchedMs != 0L && now - touchedMs < TURN_AGAIN_MS;
+            turnSpeed += ((rest ? 0f : TURN_PER_SECOND) - turnSpeed) * Math.min(1f, dt * (rest ? 2.2f : 1.2f));
+            turn = mod(turn + turnSpeed * dt, GarageView.FRAMES);
+        }
+        garage.show((int) turn);
+    }
+
+    /** A finger on the turntable turns the vehicle; the wall above it is left for turning the page. */
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (garageFade < 0.5f || (e.getY() - offsetY) / viewScale < H * 0.33f) return false;
+            turning = true;
+            velocity = VelocityTracker.obtain();
+            turnSpeed = 0f;
+            getParent().requestDisallowInterceptTouchEvent(true);
+        } else if (!turning) {
+            return false;
+        }
+        velocity.addMovement(e);
+        float perPixel = TURN_PER_WIDTH / getWidth();
+        if (action == MotionEvent.ACTION_MOVE) {
+            turn = mod(turn + (e.getX() - touchX) * perPixel, GarageView.FRAMES);
+        }
+        touchX = e.getX();
+        touchedMs = SystemClock.uptimeMillis();
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            velocity.computeCurrentVelocity(1000);
+            float most = GarageView.FRAMES;
+            turnSpeed = action == MotionEvent.ACTION_UP ? Math.max(-most, Math.min(most, velocity.getXVelocity() * perPixel)) : 0f;
+            velocity.recycle();
+            velocity = null;
+            turning = false;
+        }
+        return true;
     }
 
     // ---------------------------------------------------------------- projection and small helpers
@@ -511,10 +636,10 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
 
     private void drawFront(Canvas c) {
         double t = now / 1000.0;
-        boolean orbit = shownScene.equals("orbit"), starry = orbit || shownScene.equals("nebula"), shuttle = shownVehicle.equals("shuttle");
+        boolean orbit = shownScene.equals("orbit"), starry = orbit || shownScene.equals("nebula");
         float fast = Math.min(1f, kmh / 110f);
         if (isCity()) lamps(c);
-        if (orbit && !shuttle) lightRoad(c);
+        if (orbit) lightRoad(c);
         if (starry && config.effects) {
             float a = warp.strength(t);
             if (a > 0f) {
@@ -535,17 +660,11 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
                 streak(c, x, 0.55f + rnd(s + 80) * 0.35f, z, 7f + fast * 9f, Math.round(216 * a) << 24 | (i % 2 == 0 ? 0xFFECC8 : 0xFF3C32), 2.4f);
             }
         }
-        c.save();
-        if (shuttle) {
-            c.translate(150f, 150f);
-            c.scale(0.86f, 0.86f);
-        }
         float gust = 0f;
-        if (config.effects && !starry && kmh >= 4f && shape.profile.length > 0) gust = wind.strength(t) * Math.min(1f, kmh / 45f);
+        if (config.effects && !starry && kmh >= 4f) gust = wind.strength(t) * Math.min(1f, kmh / 45f);
         if (gust > 0f) wind(c, gust, false);
-        vehicle(c, orbit, shuttle);
+        vehicle(c);
         if (gust > 0f) wind(c, gust, true);
-        c.restore();
     }
 
     private void lamps(Canvas c) {
@@ -638,24 +757,19 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         return Math.round(Color.alpha(color) * k) << 24 | color & 0xFFFFFF;
     }
 
-    private void vehicle(Canvas c, boolean orbit, boolean shuttle) {
+    private void vehicle(Canvas c) {
         if (body == null) return;
-        float bob = shuttle ? (float) Math.sin(now % 5655L / 900.0) * 7f : (float) Math.sin(dist * 1.9) * Math.min(1.6f, kmh / 45f);
-        float len = shownVehicle.equals("bike") ? 1.9f : 2.7f, wide = shownVehicle.equals("bike") || shownVehicle.equals("scifi") ? 0.85f : 1.5f;
-        if (!shuttle || !orbit) {
-            int glow = glowColor();
-            if (glow != 0) {
-                pool(c, poolGlow, 0f, wide * 2.2f, len * 1.55f, glow, paint);
-                pool(c, poolGlow, 0f, wide * 1.6f, len * 1.25f, fade(glow, 0.55f), add);
-            }
-            if (!shuttle) {
-                pool(c, poolShadow, 0f, wide, len, 0xF2000000, paint);
-                pool(c, softDot, len + 2.3f, 1.9f, 2.9f, 0x6BEBF3FF, paint);
-            }
+        float bob = (float) Math.sin(dist * 1.9) * Math.min(1.6f, kmh / 45f);
+        float len = shownVehicle.equals("bike") ? 1.9f : shownVehicle.equals("mirage") ? 2.45f : 2.7f, wide = shownVehicle.equals("bike") || shownVehicle.equals("scifi") ? 0.85f : 1.5f;
+        int glow = glowColor();
+        if (glow != 0) {
+            pool(c, poolGlow, 0f, wide * 2.2f, len * 1.55f, glow, paint);
+            pool(c, poolGlow, 0f, wide * 1.6f, len * 1.25f, fade(glow, 0.55f), add);
         }
+        pool(c, poolShadow, 0f, wide, len, 0xF2000000, paint);
+        pool(c, softDot, len + 2.3f, 1.9f, 2.9f, 0x6BEBF3FF, paint);
         c.save();
-        c.translate(0f, shiftY - (shuttle && !orbit ? 70f : 0f));
-        if (shuttle) flames(c, bob);
+        c.translate(0f, shiftY);
         c.drawBitmap(body, shape.x, shape.y + bob, paint);
         if (wheels != null && kmh > 0f) {
             int f = (int) wheelFrame % WHEEL_FRAMES;
@@ -666,7 +780,23 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
                 paint.setAlpha(255);
             }
         }
+        if (isCity() && night > 0.3f) sheen(c, bob);
         c.restore();
+    }
+
+    /** The street lamps mirrored in the paint, in step with the lamps that {@link #lamps} draws. */
+    private void sheen(Canvas c, float bob) {
+        if (sheen == null) return;
+        float z = 12f - mod(dist, 24), at = (SHEEN_FROM - z) / SHEEN_SPAN * SHEENS - 0.5f;
+        int first = (int) Math.floor(at), h = sheen.getHeight() / SHEENS;
+        for (int i = first; i <= first + 1; i++) {
+            if (i < 0 || i >= SHEENS) continue;
+            src.set(0, i * h, sheen.getWidth(), (i + 1) * h);
+            dst.set(shape.x, shape.y + bob, shape.x + body.getWidth(), shape.y + bob + body.getHeight());
+            add.setAlpha(Math.round(255 * night * (1f - Math.abs(at - i))));
+            c.drawBitmap(sheen, src, dst, add);
+        }
+        add.setAlpha(255);
     }
 
     private void wheel(Canvas c, int frame, float bob) {
@@ -674,20 +804,6 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         src.set(0, frame * h, w, (frame + 1) * h);
         dst.set(shape.wheelX, shape.wheelY + bob, shape.wheelX + w, shape.wheelY + bob + h);
         c.drawBitmap(wheels, src, dst, paint);
-    }
-
-    private void flames(Canvas c, float bob) {
-        if (!project(0f, 1.8f, -2.2f, p) || !project(0f, 1.8f, -4.5f, p2)) return;
-        float dx = p2[0] - p[0], dy = p2[1] - p[1];
-        float len = (float) Math.hypot(dx, dy) * (0.45f + kmh / 110f) * (1f + 0.07f * (float) Math.sin(now % 232_000L / 37.0));
-        int[] xy = {238, 352, 232, 392, 262, 388};
-        for (int i = 0; i < xy.length; i += 2) {
-            matrix.setScale((len + 14f) / flame.getWidth(), 1f);
-            matrix.postTranslate(-14f, -flame.getHeight() * 0.5f);
-            matrix.postRotate((float) Math.toDegrees(Math.atan2(dy, dx)));
-            matrix.postTranslate(xy[i], xy[i + 1] + bob);
-            c.drawBitmap(flame, matrix, paint);
-        }
     }
 
     private float roof(float z) {
@@ -784,15 +900,6 @@ final class SceneView extends ViewGroup implements Choreographer.FrameCallback {
         new Canvas(streak).drawBitmap(tmp, 0f, 0f, null);
         windBlue = windPicture(0x5AB4FF, 0x8CCDFF, 0xE8F5FF);
         windWarm = windPicture(0xFFBE8C, 0xFFD7B4, 0xFFF6EA);
-        flame = Bitmap.createBitmap(128, 40, Bitmap.Config.ARGB_8888);
-        q = new Paint(Paint.ANTI_ALIAS_FLAG);
-        q.setShader(new LinearGradient(0f, 0f, 128f, 0f, new int[]{0xFFFFFFFF, 0xFF8FD8FF, 0x882A6BFF, 0x002A6BFF},
-                new float[]{0.05f, 0.24f, 0.62f, 1f}, Shader.TileMode.CLAMP));
-        path.reset();
-        path.moveTo(0f, 5f);
-        path.quadTo(55f, 0f, 128f, 20f);
-        path.quadTo(55f, 40f, 0f, 35f);
-        new Canvas(flame).drawPath(path, q);
     }
 
     /** Lengthwise fading in and out; across it a bright core in two softer ones. */

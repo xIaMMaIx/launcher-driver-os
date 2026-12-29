@@ -6,7 +6,6 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Outline;
-import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -54,7 +53,6 @@ final class MapPane extends FrameLayout {
     private final SlideshowView slides;
     private SceneView scene; // only while the moving vehicle is the choice and has been needed
     private float speedKmh;
-    private final TextView slidesNote;
     private final TurnBanner turnBanner;
     private final LocationSource location;
     private final Runnable openMapApp;
@@ -67,7 +65,6 @@ final class MapPane extends FrameLayout {
     private boolean mapShown;
     private boolean online;
     private boolean offlineForLong;
-    private boolean tryAnyway; // the driver asked for the map although Android reports no internet
     private boolean slidesShown;
     private boolean listening;
     private double sentLat, sentLon;
@@ -117,17 +114,6 @@ final class MapPane extends FrameLayout {
         slides = new SlideshowView(context);
         slides.setVisibility(GONE);
         card.addView(slides, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        slidesNote = new TextView(context);
-        slidesNote.setTypeface(Fonts.regular(context));
-        slidesNote.setTextColor(0xFFFFFFFF);
-        slidesNote.setGravity(Gravity.CENTER);
-        slidesNote.setVisibility(GONE);
-        slidesNote.setOnClickListener(v -> {
-            tryAnyway = true;
-            slidesNote.setText("กำลังโหลดแผนที่…");
-            load();
-        });
-        card.addView(slidesNote);
         turnBanner = new TurnBanner(context);
         turnBanner.setOnClickListener(v -> openMapApp.run());
         card.addView(turnBanner);
@@ -159,17 +145,6 @@ final class MapPane extends FrameLayout {
         radius = cornerRadius;
         card.invalidateOutline();
         message.setTextSize(TypedValue.COMPLEX_UNIT_PX, ch * 0.036f);
-        slidesNote.setTextSize(TypedValue.COMPLEX_UNIT_PX, ch * 0.030f);
-        int noteH = Math.round(ch * 0.085f), inset = Math.round(ch * 0.025f);
-        slidesNote.setPadding(noteH / 2, 0, noteH / 2, 0);
-        GradientDrawable noteBg = new GradientDrawable();
-        noteBg.setColor(0xB3101215);
-        noteBg.setCornerRadius(noteH * 0.5f);
-        slidesNote.setBackground(noteBg);
-        LayoutParams note = new LayoutParams(LayoutParams.WRAP_CONTENT, noteH);
-        note.gravity = scene != null ? Gravity.TOP | Gravity.RIGHT : Gravity.BOTTOM | Gravity.LEFT;
-        note.setMargins(inset, inset, inset, inset);
-        slidesNote.setLayoutParams(note);
         turnBanner.setCardSize(Math.round(cw), Math.round(ch), cornerRadius);
         // Usually called while the window is being laid out, when Android drops the request made above
         post(this::requestLayout);
@@ -195,7 +170,7 @@ final class MapPane extends FrameLayout {
         card.setTranslationX(offset);
         onScreen = visible;
         if (visible && settled && activityResumed) {
-            if (web == null && !pageFailed && (online || tryAnyway) && wantsMap()) load();
+            if (web == null && !pageFailed && online && wantsMap()) load();
             chooseContent();
         }
         updateRunning();
@@ -242,13 +217,6 @@ final class MapPane extends FrameLayout {
         }
         slides.setVisibility(slidesShown && !drive ? VISIBLE : GONE);
         slides.setRunning(running && slidesShown && !drive);
-        // The vehicle fills the lower part of its scene
-        LayoutParams note = (LayoutParams) slidesNote.getLayoutParams();
-        int corner = drive ? Gravity.TOP | Gravity.RIGHT : Gravity.BOTTOM | Gravity.LEFT;
-        if (note.gravity != corner) {
-            note.gravity = corner;
-            slidesNote.setLayoutParams(note);
-        }
         if (scene != null) scene.setRunning(running);
     }
 
@@ -286,7 +254,6 @@ final class MapPane extends FrameLayout {
     private void setOnline(boolean now) {
         if (now == online) return;
         online = now;
-        tryAnyway = false;
         offlineForLong = false;
         removeCallbacks(offlineRunnable);
         if (now && running && pageFailed) load();
@@ -297,11 +264,7 @@ final class MapPane extends FrameLayout {
     /** Moving vehicle or slideshow while there is no map to show. It stays until the map is really there, not just loading. */
     private void chooseContent() {
         boolean want = wantsMap();
-        boolean noMap = !want || pageFailed || (!online && !tryAnyway && (!mapShown || offlineForLong));
-        String note = !noMap ? "กำลังโหลดแผนที่…" : online ? "โหลดแผนที่ไม่ได้ · แตะเพื่อลองใหม่" : "ไม่มีอินเทอร์เน็ต · แตะเพื่อลองแผนที่";
-        if (!note.contentEquals(slidesNote.getText())) slidesNote.setText(note);
-        boolean replaced = noMap || (slidesShown && !mapShown);
-        slidesNote.setVisibility(want && replaced ? VISIBLE : GONE);
+        boolean noMap = !want || pageFailed || (!online && (!mapShown || offlineForLong));
         if (!noMap && !mapShown) return;
         if (noMap == slidesShown) return;
         slidesShown = noMap;
@@ -392,7 +355,6 @@ final class MapPane extends FrameLayout {
         if (web != null) web.setVisibility(INVISIBLE);
         message.setText("โหลดแผนที่ไม่ได้ ตรวจอินเทอร์เน็ต\nแตะเพื่อลองใหม่");
         mapShown = false;
-        tryAnyway = false;
         chooseContent();
         removeCallbacks(retryRunnable);
         if (running && online) postDelayed(retryRunnable, RETRY_MS); // offline: setOnline loads it

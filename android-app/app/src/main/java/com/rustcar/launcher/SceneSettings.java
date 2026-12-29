@@ -194,6 +194,11 @@ final class SceneSettings extends FrameLayout {
         driveLeft.addView(effects);
         addEven(effects, textCard("effects", "1", "เปิด", 2.2f), 6.4f, 1f, true);
         addEven(effects, textCard("effects", "0", "ปิด", 2.2f), 6.4f, 1f, false);
+        title(driveLeft, "ตอนจอดนิ่ง");
+        LinearLayout parked = new LinearLayout(ctx);
+        driveLeft.addView(parked);
+        addEven(parked, textCard("garage", "1", "โรงจอดรถ", 2.2f), 6.4f, 1f, true);
+        addEven(parked, textCard("garage", "0", "อยู่บนถนน", 2.2f), 6.4f, 1f, false);
 
         // Right: everything else, in rows that slide sideways
         LinearLayout right = new LinearLayout(ctx);
@@ -292,6 +297,7 @@ final class SceneSettings extends FrameLayout {
             case "show": return o.value.equals(config.map ? "map" : config.drive ? "drive" : "slides");
             case "drive": return config.drive == o.value.equals("1");
             case "effects": return config.effects == o.value.equals("1");
+            case "garage": return config.garage == o.value.equals("1");
             case "vehicle": return config.vehicle.equals(o.value);
             case "paint": return config.paint.equals(o.value);
             case "dial": return config.dial.equals(o.value);
@@ -309,6 +315,7 @@ final class SceneSettings extends FrameLayout {
                 break;
             case "drive": config.drive = o.value.equals("1"); break;
             case "effects": config.effects = o.value.equals("1"); break;
+            case "garage": config.garage = o.value.equals("1"); break;
             case "vehicle": config.vehicle = o.value; break;
             case "paint": config.paint = o.value; break;
             case "dial": config.dial = o.value; break;
@@ -323,6 +330,7 @@ final class SceneSettings extends FrameLayout {
         config.save();
         preview.applyConfig();
         if (key.equals("scene") || key.equals("vehicle") || key.equals("effects")) preview.showEffects();
+        if (key.equals("garage") && config.garage) preview.previewGarage();
         refresh();
         for (Option o : options) if (o.key.equals(key) && isChosen(o)) post(() -> reveal(o, true));
         host.onSceneChanged();
@@ -348,8 +356,7 @@ final class SceneSettings extends FrameLayout {
         boolean paint = SceneConfig.hasPaint(config.vehicle);
         paintTitle.setText(paint ? "สีตัวถัง" : "สีตัวถัง (คันนี้มีสีเดียว)");
         usable(paintRow, paint);
-        usable(glowRow, config.glowPossible());
-        usable(glowModeRow, config.glowPossible() && !config.glow.equals("off"));
+        usable(glowModeRow, !config.glow.equals("off"));
         effectsTitle.setText(SceneConfig.isStarry(config.scene) ? "ดาวพุ่งเป็นช่วงๆ" : "สายลมเป็นช่วงๆ");
         for (ImageView picture : vehiclePictures) {
             load(picture, SceneConfig.bodyAsset(String.valueOf(picture.getContentDescription()), config.paint), 4);

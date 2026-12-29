@@ -38,7 +38,12 @@
 ![รถวิ่งในช่องแผนที่](docs/images/drive.png)
 
 - ล้อ ถนน และเรือนไมล์เคลื่อนไหวตามความเร็วจาก GPS
-- พาหนะ 4 แบบ: รถคอนเซปต์ มอเตอร์ไซค์ ไบค์ไซไฟ และกระสวยอวกาศ รถคอนเซปต์กับมอเตอร์ไซค์เลือกสีได้ 10 สี
+- ตัวถังเงา ในฉากเมืองจะมีแสงไฟถนนไล้ผ่านรถตามจังหวะเสาไฟ
+- พาหนะ 3 แบบ: รถคอนเซปต์ มอเตอร์ไซค์ และไบค์ไซไฟ รถคอนเซปต์กับมอเตอร์ไซค์เลือกสีได้ 10 สี
+- ตอนจอดนิ่ง รถจะเข้าโรงจอดรถแล้วหมุนช้าๆ ปัดที่ตัวรถเพื่อหมุนเองได้ พอรถออกตัวจะกลับเป็นฉากวิ่ง ปิดได้ที่ **ตอนจอดนิ่ง**
+
+  ![โรงจอดรถ](docs/images/garage.png)
+
 - เรือนไมล์ 10 แบบ ตั้งแต่หน้าปัดเข็มคลาสสิกจนถึงวงเรืองแสงแบบรถ EV หรือเลือกไม่แสดง
 - ฉากหลัง 5 แบบ: กรุงเทพฯ ทางช้างเผือก ฟ้าเพลิง วงโคจรโลก และดวงจันทร์
 - เพิ่มรูปของตัวเองเป็นฉากหลังได้ ลากให้ขอบฟ้าพอดี แล้วแอปจะปรับแสงของถนนให้เข้ากับรูป
@@ -87,7 +92,7 @@
 - ปุ่มรีบูตจอ
 
 ข้อจำกัดที่รู้อยู่แล้ว:
-- รถวิ่งและหน้าตั้งค่าช่องแผนที่ทดสอบบนแท็บเล็ตที่ตั้งจอเป็น 1280 × 800 เท่านั้น ยังไม่ได้ลองบน K2401 จริง
+- ฉากรถวิ่งบน K2401 ได้ราว 30 ภาพต่อวินาที และลดความละเอียดของพื้นถนนลงเหลือ 45% ลองด้วยความเร็วจำลองเท่านั้น ยังไม่ได้ลองขับจริง
 - เพลงผ่าน Bluetooth ธรรมดาไม่มีรูปปก เพราะจอไม่ได้ส่งมาให้
 - เพลงที่เล่นใน Android Auto ควบคุมจาก launcher ได้ แต่ชื่อเพลงและปกอาจไม่ขึ้น ให้ดูในหน้า Android Auto แทน
 
@@ -174,7 +179,7 @@ cargo test --manifest-path rust-core/Cargo.toml
 | รถคอนเซปต์ | [Car Concept](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept) โดย Eric Chadwick / Unity Fan (ลบโลโก้และเปลี่ยนสี) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | มอเตอร์ไซค์ | [Three Cylinder Naked Street Bike](https://sketchfab.com/3d-models/three-cylinder-naked-street-bike-0897a975845647919728095d117a6255) โดย Jamie Hamel-Smith (เปลี่ยนสี) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | ไบค์ไซไฟ | [Scifi Motorcycle Project_MX](https://sketchfab.com/3d-models/scifi-motorcycle-project-mx-689d42690adf436fa781aee367d533e3) โดย JonnyMANSON (เรนเดอร์เป็นภาพ) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| กระสวยอวกาศ | [Space Shuttle Discovery](https://sketchfab.com/3d-models/orbiter-space-shuttle-ov-103-discovery-5f7176a2ae284d6b99fc970c9d265c04) โดย The Smithsonian Institution | CC0 |
+| โรงจอดรถ | ภาพโดยเจ้าของ repo นี้ | |
 | กรุงเทพฯ | [Grand Palace at night](https://commons.wikimedia.org/wiki/File:Grand_Palace_at_night,_with_skyscrapers_in_background,_2016.jpg) โดย Sasin Tipchai | CC0 |
 | ฟ้าเพลิง ทางช้างเผือก และพื้นผิวถนน กรวด ดวงจันทร์ | [Poly Haven](https://polyhaven.com) | CC0 |
 | วงโคจรโลก | NASA, ISS044-E-045215 (ปรับสีและครอบตัด) | NASA |
