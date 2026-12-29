@@ -115,6 +115,18 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (systemBridge != null) systemBridge.onLauncherVisible();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (systemBridge != null) systemBridge.onLauncherHidden();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         NativeBridge.nativeWakeScreen();
@@ -417,6 +429,7 @@ public class MainActivity extends Activity implements SystemBridge.UpdateListene
     }
 
     private void openSystemPicturePicker() {
+        systemBridge.onDriverOpenedApp();
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);

@@ -255,6 +255,9 @@ public final class SystemBridge {
 
     private void onZlinkBroadcast(Intent intent) {
         String status = safeStr(intent.getStringExtra("status"));
+        if (!status.isEmpty()) {
+            zlinkActive = !status.equals("DISCONNECT") && !status.startsWith("EXIT") && !status.endsWith("HIDDEN");
+        }
         switch (status) {
             case "CONNECTED":
                 if (!safeStr(intent.getStringExtra("phoneMode")).startsWith("auto")) return;
@@ -513,21 +516,164 @@ public final class SystemBridge {
         public void onReceive(Context context, Intent intent) {
             if (intent == null || intent.getAction() == null) return;
             String act = intent.getAction();
+            if (act.startsWith("com.nwd.")) {
+                onNwdPowerBroadcast(act, intent);
+                return;
+            }
             if (Intent.ACTION_SCREEN_OFF.equals(act)
                     || Intent.ACTION_SHUTDOWN.equals(act)
                     || act.endsWith("QUICKBOOT_POWEROFF")
                     || act.toLowerCase(Locale.US).contains("acc_off")
                     || act.toLowerCase(Locale.US).contains("acc.off")) {
+                zlinkActive = false;
+                wakeGuard.onOff(!Intent.ACTION_SCREEN_OFF.equals(act));
                 volumeLock.onPowerOff();
                 onPowerOrScreenOff();
             } else if (Intent.ACTION_SCREEN_ON.equals(act)
                     || act.toLowerCase(Locale.US).contains("acc_on")
                     || act.toLowerCase(Locale.US).contains("acc.on")) {
+                wakeGuard.onWake();
                 volumeLock.onPowerOn();
                 onPowerOrScreenOn();
             }
         }
     };
+
+    // Ignition and sound source signals of NWD units
+    private static final String NWD_MCU_STATE = "com.nwd.action.ACTION_MCU_STATE_CHANGE";
+    private static final String NWD_MCU_POWER_OFF = "com.nwd.action.ACTION_MCU_POWER_OFF";
+    private static final String NWD_SLEEP = "com.nwd.ACTION_OS_SLEEP";
+    private static final String NWD_WAKE = "com.nwd.ACTION_OS_WAKE_UP";
+    private static final String NWD_AUTO_WAKE = "com.nwd.android.ACTION_SYSTEM_AUTO_WAKEUP";
+    private static final String NWD_MEDIA_RESUMED = "com.nwd.ACTION_BACKGROUND_MEDIA_PLAY";
+    private static final String NWD_APP_IN_OUT = "com.nwd.action.ACTION_APP_IN_OUT";
+    private static final String NWD_KEY = "com.nwd.action.ACTION_KEY_VALUE";
+    private static final byte NWD_KEY_HOME = 20;
+    private static final long COLD_START_MS = 90_000L;
+
+    private boolean zlinkActive = false; // ZLink reported something other than its end
+
+    private final WakeHomeGuard wakeGuard = new WakeHomeGuard(new WakeHomeGuard.Host() {
+        private final Runnable check = () -> wakeGuard().check();
+
+        @Override
+        public long now() {
+            return SystemClock.elapsedRealtime();
+        }
+
+        @Override
+        public void scheduleCheck(long delayMs) {
+            cancelCheck();
+            mainHandler.postDelayed(check, delayMs);
+        }
+
+        @Override
+        public void cancelCheck() {
+            mainHandler.removeCallbacks(check);
+        }
+
+        @Override
+        public boolean isZlinkActive() {
+            return aaConnected || zlinkActive;
+        }
+
+        @Override
+        public void goHome(boolean homeKey) {
+            returnHome(homeKey);
+        }
+    });
+
+    private WakeHomeGuard wakeGuard() {
+        return wakeGuard;
+    }
+
+    private void onNwdPowerBroadcast(String act, Intent intent) {
+        switch (act) {
+            case NWD_MCU_STATE:
+                int state = nwdNumber(intent, "extra_mcu_state");
+                Log.i("WakeHomeGuard", "MCU state " + state);
+                if (state == 0 || state == 3) { // switched off, standby
+                    onNwdIgnition(false);
+                } else if (state == 1) {
+                    onNwdIgnition(true);
+                }
+                break;
+            case NWD_MCU_POWER_OFF:
+            case NWD_SLEEP:
+                onNwdIgnition(false);
+                break;
+            case NWD_WAKE:
+            case NWD_AUTO_WAKE:
+                onNwdIgnition(true);
+                break;
+            case NWD_MEDIA_RESUMED:
+                wakeGuard.onUnitMediaResumed();
+                break;
+            case NWD_APP_IN_OUT:
+                int app = nwdNumber(intent, "extra_app_id");
+                Log.i("WakeHomeGuard", "Unit app " + app);
+                wakeGuard.onUnitApp(app);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** GPS and weather keep following the screen, so a wrong signal cannot stop the speedometer. */
+    private void onNwdIgnition(boolean on) {
+        if (on) {
+            wakeGuard.onWake();
+            volumeLock.onPowerOn();
+        } else {
+            zlinkActive = false; // it may be shut down without a word
+            wakeGuard.onOff(true);
+            volumeLock.onPowerOff();
+        }
+    }
+
+    private static int nwdNumber(Intent intent, String key) {
+        android.os.Bundle extras = intent.getExtras();
+        Object value = extras != null ? extras.get(key) : null;
+        return value instanceof Number ? ((Number) value).intValue() : -1;
+    }
+
+    private void returnHome(boolean homeKey) {
+        Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+        android.content.pm.ResolveInfo main =
+                appCtx.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+        if (main == null || !appCtx.getPackageName().equals(main.activityInfo.packageName)) {
+            Log.i("WakeHomeGuard", "Not the default home app, staying in the background");
+            wakeGuard.disarm();
+            return;
+        }
+        Log.i("WakeHomeGuard", homeKey ? "Returning with the HOME key" : "Returning to the launcher");
+        try {
+            if (homeKey) {
+                // Android 10+ may silently refuse to open an activity from the background
+                appCtx.sendBroadcast(new Intent(NWD_KEY)
+                        .putExtra("extra_key_value", NWD_KEY_HOME)
+                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+            } else {
+                appCtx.startActivity(home.setClass(appCtx, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
+        } catch (Throwable t) {
+            Log.w("WakeHomeGuard", "Cannot return to the launcher", t);
+        }
+    }
+
+    public void onLauncherVisible() {
+        wakeGuard.onVisible();
+    }
+
+    public void onLauncherHidden() {
+        wakeGuard.onHidden(isDeviceScreenInteractive());
+    }
+
+    /** The driver opened something from the launcher; it must stay open. */
+    public void onDriverOpenedApp() {
+        wakeGuard.disarm();
+    }
 
     private final LocationListener locationListener = new LocationListener() {
         @Override
@@ -662,6 +808,7 @@ public final class SystemBridge {
         // Knob, steering wheel and other apps change the volume too; every change lands in this table
         appCtx.getContentResolver().registerContentObserver(Settings.System.CONTENT_URI, true, volumeObserver);
         volumeLock.onLauncherStart();
+        if (SystemClock.elapsedRealtime() < COLD_START_MS) wakeGuard.onColdStart();
     }
 
     public void resume() {
@@ -714,6 +861,7 @@ public final class SystemBridge {
         pauseLocationUpdates();
         appCtx.getContentResolver().unregisterContentObserver(volumeObserver);
         volumeLock.stop();
+        wakeGuard.disarm();
         unregisterPowerAndAccReceiver();
         unregisterMediaBroadcastReceiver();
         if (zlinkMedia != null) {
@@ -849,6 +997,7 @@ public final class SystemBridge {
     }
 
     public void reboot() {
+        onDriverOpenedApp();
         try {
             appCtx.startActivity(new Intent(Intent.ACTION_MAIN)
                     .setComponent(rebootComponent)
@@ -975,6 +1124,7 @@ public final class SystemBridge {
     }
 
     private boolean startActivity(Intent intent) {
+        onDriverOpenedApp();
         try {
             appCtx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return true;
@@ -1941,6 +2091,13 @@ public final class SystemBridge {
             f.addAction("com.xyauto.acc.on");
             f.addAction("com.android.ecar.recv.action.ACC_OFF");
             f.addAction("com.android.ecar.recv.action.ACC_ON");
+            f.addAction(NWD_MCU_STATE);
+            f.addAction(NWD_MCU_POWER_OFF);
+            f.addAction(NWD_SLEEP);
+            f.addAction(NWD_WAKE);
+            f.addAction(NWD_AUTO_WAKE);
+            f.addAction(NWD_MEDIA_RESUMED);
+            f.addAction(NWD_APP_IN_OUT);
             if (Build.VERSION.SDK_INT >= 33) {
                 appCtx.registerReceiver(powerAndAccReceiver, f, Context.RECEIVER_EXPORTED);
             } else {
